@@ -1,0 +1,50 @@
+# Build artifacts
+build/
+out/
+cmake-build-*/
+*.o
+*.a
+*.so
+*.dylib
+
+# CMake generated files
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+install_manifest.txt
+CTestTestfile.cmake
+
+# Compiled binaries
+engine_harness_validation
+engine_harness_sanitized
+
+# Market data recordings (can be large — regenerate by running the engine)
+*.bin
+
+# Log files (generated at runtime)
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# IDE / editor artifacts
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Secrets — never commit API keys
+*.env
+config.local.json
+secrets.json
+
+/Remember
