@@ -91,18 +91,30 @@ include(GoogleTest)
 enable_testing()
 
 # ---------------------------------------------------------------------------
+# Engine implementation sources — every sub-phase adds new .cpp files here.
+# Templates (SpscRing) stay header-only; hot-path inlines stay in headers too.
+# ---------------------------------------------------------------------------
+set(ARBITRAGE_ENGINE_SOURCES
+    engine/platform/src/ThreadControl.cpp
+    engine/harness/src/CpuClock.cpp
+    engine/harness/src/LatencyHistogram.cpp
+)
+
+# ---------------------------------------------------------------------------
 # Test sources — every sub-phase adds a new *Tests.cpp here
 # ---------------------------------------------------------------------------
 set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/BuildSystemTests.cpp
     engine/validation/src/ThreadControlTests.cpp
     engine/validation/src/SpscRingTests.cpp
+    engine/validation/src/CpuClockTests.cpp
+    engine/validation/src/LatencyHistogramTests.cpp
 )
 
 # ---------------------------------------------------------------------------
 # Target: engine_tests  (Release — measures real performance in tests)
 # ---------------------------------------------------------------------------
-add_executable(engine_tests ${ARBITRAGE_TEST_SOURCES})
+add_executable(engine_tests ${ARBITRAGE_TEST_SOURCES} ${ARBITRAGE_ENGINE_SOURCES})
 
 target_link_libraries(engine_tests PRIVATE
     arbitrage_base_options
@@ -119,7 +131,7 @@ gtest_discover_tests(engine_tests)
 # ---------------------------------------------------------------------------
 # Target: engine_tests_sanitized  (ASan + UBSan — catches memory bugs)
 # ---------------------------------------------------------------------------
-add_executable(engine_tests_sanitized ${ARBITRAGE_TEST_SOURCES})
+add_executable(engine_tests_sanitized ${ARBITRAGE_TEST_SOURCES} ${ARBITRAGE_ENGINE_SOURCES})
 
 target_link_libraries(engine_tests_sanitized PRIVATE
     arbitrage_sanitizer_options
