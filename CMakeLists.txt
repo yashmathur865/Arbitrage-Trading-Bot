@@ -9,103 +9,128 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # ---------------------------------------------------------------------------
-# Platform detection — sets ARBITRAGE_PLATFORM_LINUX on Linux (including WSL2)
+# Platform detection
 # ---------------------------------------------------------------------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(ARBITRAGE_PLATFORM_LINUX TRUE)
     message(STATUS "Platform: Linux (WSL2 or native) — full hot-path features enabled")
 else()
     set(ARBITRAGE_PLATFORM_LINUX FALSE)
-    message(STATUS "Platform: ${CMAKE_SYSTEM_NAME} — platform stubs will be used; hot-path features disabled")
+    message(STATUS "Platform: ${CMAKE_SYSTEM_NAME} — stub mode, hot-path features disabled")
 endif()
 
 # ---------------------------------------------------------------------------
-# Compiler flags shared across all targets
+# Base options — shared by engine AND tests
+# Warnings, include paths, platform definitions. No -fno-exceptions here
+# so GTest (which needs exceptions) can link against the same definitions.
 # ---------------------------------------------------------------------------
-add_library(arbitrage_compile_options INTERFACE)
+add_library(arbitrage_base_options INTERFACE)
 
-target_compile_options(arbitrage_compile_options INTERFACE
+target_compile_options(arbitrage_base_options INTERFACE
     -Wall
     -Wextra
     -Wpedantic
     -Wconversion
     -Wshadow
-    -Wno-unused-parameter   # parameters named for documentation are intentional
-    -fno-exceptions         # hot path: no exception machinery
+    -Wno-unused-parameter
 )
-
-# Platform-specific compile definitions
+target_include_directories(arbitrage_base_options INTERFACE
+    ${CMAKE_SOURCE_DIR}/engine
+)
 if(ARBITRAGE_PLATFORM_LINUX)
-    target_compile_definitions(arbitrage_compile_options INTERFACE
-        ARBITRAGE_PLATFORM_LINUX
-    )
+    target_compile_definitions(arbitrage_base_options INTERFACE ARBITRAGE_PLATFORM_LINUX)
 endif()
 
 # ---------------------------------------------------------------------------
-# Include paths
+# Engine hot-path options — production code only, never applied to tests
+# Disables exceptions and RTTI; the hot path never throws and never queries types.
 # ---------------------------------------------------------------------------
-target_include_directories(arbitrage_compile_options INTERFACE
-    ${CMAKE_SOURCE_DIR}/engine
+add_library(arbitrage_engine_options INTERFACE)
+target_link_libraries(arbitrage_engine_options INTERFACE arbitrage_base_options)
+target_compile_options(arbitrage_engine_options INTERFACE
+    -fno-exceptions
+    $<$<CONFIG:Release>:-O3 -march=native -fno-rtti -DNDEBUG>
+    $<$<CONFIG:Debug>:-g -O0>
 )
 
 # ---------------------------------------------------------------------------
-# Release build flags (applied when CMAKE_BUILD_TYPE=Release)
-# ---------------------------------------------------------------------------
-add_library(arbitrage_release_options INTERFACE)
-target_compile_options(arbitrage_release_options INTERFACE
-    $<$<CONFIG:Release>:-O3>
-    $<$<CONFIG:Release>:-march=native>
-    $<$<CONFIG:Release>:-fno-rtti>
-    $<$<CONFIG:Release>:-DNDEBUG>
-)
-
-# ---------------------------------------------------------------------------
-# Sanitizer build flags (separate target — never mixed with Release)
+# Sanitizer options — ASan + UBSan, Debug-level optimisation
 # ---------------------------------------------------------------------------
 add_library(arbitrage_sanitizer_options INTERFACE)
+target_link_libraries(arbitrage_sanitizer_options INTERFACE arbitrage_base_options)
 target_compile_options(arbitrage_sanitizer_options INTERFACE
-    -O1
-    -g
-    -fsanitize=address,undefined
-    -fno-omit-frame-pointer
+    -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 )
 target_link_options(arbitrage_sanitizer_options INTERFACE
     -fsanitize=address,undefined
 )
 
 # ---------------------------------------------------------------------------
-# Threads (pthreads on Linux, native on Windows)
+# Threads
 # ---------------------------------------------------------------------------
 find_package(Threads REQUIRED)
 
 # ---------------------------------------------------------------------------
-# Target: engine_harness_validation  (Release build)
+# Google Test — downloaded and built automatically on first configure.
+# Requires internet access on first run; cached in the build tree after that.
 # ---------------------------------------------------------------------------
-add_executable(engine_harness_validation
-    engine/validation/HarnessValidation.cpp
+include(FetchContent)
+
+FetchContent_Declare(
+    googletest
+    GIT_REPOSITORY https://github.com/google/googletest.git
+    GIT_TAG        v1.14.0
+    GIT_SHALLOW    TRUE     # only fetch the tag, not full history
+)
+set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+set(BUILD_GMOCK             ON CACHE BOOL "" FORCE)
+set(INSTALL_GTEST          OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(googletest)
+
+include(GoogleTest)
+enable_testing()
+
+# ---------------------------------------------------------------------------
+# Test sources — every sub-phase adds a new *Tests.cpp here
+# ---------------------------------------------------------------------------
+set(ARBITRAGE_TEST_SOURCES
+    engine/validation/src/BuildSystemTests.cpp
+    engine/validation/src/ThreadControlTests.cpp
+    engine/validation/src/SpscRingTests.cpp
 )
 
-target_link_libraries(engine_harness_validation PRIVATE
-    arbitrage_compile_options
-    arbitrage_release_options
+# ---------------------------------------------------------------------------
+# Target: engine_tests  (Release — measures real performance in tests)
+# ---------------------------------------------------------------------------
+add_executable(engine_tests ${ARBITRAGE_TEST_SOURCES})
+
+target_link_libraries(engine_tests PRIVATE
+    arbitrage_base_options
+    GTest::gtest_main
+    GTest::gmock
     Threads::Threads
 )
-
-# ---------------------------------------------------------------------------
-# Target: engine_harness_sanitized  (ASan + UBSan build)
-# ---------------------------------------------------------------------------
-add_executable(engine_harness_sanitized
-    engine/validation/HarnessValidation.cpp
+target_compile_options(engine_tests PRIVATE
+    $<$<CONFIG:Release>:-O3 -march=native -DNDEBUG>
+    $<$<CONFIG:Debug>:-g -O0>
 )
+gtest_discover_tests(engine_tests)
 
-target_link_libraries(engine_harness_sanitized PRIVATE
-    arbitrage_compile_options
+# ---------------------------------------------------------------------------
+# Target: engine_tests_sanitized  (ASan + UBSan — catches memory bugs)
+# ---------------------------------------------------------------------------
+add_executable(engine_tests_sanitized ${ARBITRAGE_TEST_SOURCES})
+
+target_link_libraries(engine_tests_sanitized PRIVATE
     arbitrage_sanitizer_options
+    GTest::gtest_main
+    GTest::gmock
     Threads::Threads
 )
+gtest_discover_tests(engine_tests_sanitized TEST_SUFFIX _sanitized)
 
 # ---------------------------------------------------------------------------
-# Default build type guard
+# Default build type
 # ---------------------------------------------------------------------------
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     message(STATUS "No build type specified — defaulting to Release")

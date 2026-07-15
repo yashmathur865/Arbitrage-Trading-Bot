@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
-# build.sh — run this from WSL2 inside /mnt/c/ArbitrageTradingBot/
+# build.sh — run from WSL2 inside /mnt/c/ArbitrageTradingBot/
 #
 # Usage:
-#   ./build.sh          — build (configure once, then incremental builds)
+#   ./build.sh          — incremental build
 #   ./build.sh clean    — wipe build directory and reconfigure from scratch
-#   ./build.sh san      — build the sanitized target (ASan + UBSan)
-#   ./build.sh run      — build and run the validation binary
-#   ./build.sh clean run — clean, rebuild, and run
+#   ./build.sh test     — build and run all GTest tests via ctest
+#   ./build.sh san      — build and run the sanitized test target (ASan + UBSan)
+#   ./build.sh clean test — clean rebuild then run tests
 
 set -euo pipefail
 
 readonly projectRoot="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly buildDirectory="${projectRoot}/build"
-readonly validationBinary="${buildDirectory}/engine_harness_validation"
-readonly sanitizedBinary="${buildDirectory}/engine_harness_sanitized"
 
 cleanBuildDirectory() {
     echo "--- Removing build directory ---"
@@ -32,39 +30,43 @@ buildAllTargets() {
     cmake --build "${buildDirectory}" --parallel "$(nproc)"
 }
 
-buildSanitizedTarget() {
-    echo "--- Building sanitized target ---"
-    cmake --build "${buildDirectory}" --target engine_harness_sanitized --parallel "$(nproc)"
+runAllTests() {
+    echo "--- Running tests ---"
+    ctest --test-dir "${buildDirectory}" \
+          --output-on-failure \
+          --parallel "$(nproc)"
 }
 
-runValidationBinary() {
-    echo "--- Running harness validation ---"
-    "${validationBinary}"
+runSanitizedTests() {
+    echo "--- Building sanitized target ---"
+    cmake --build "${buildDirectory}" \
+          --target engine_tests_sanitized \
+          --parallel "$(nproc)"
+    echo "--- Running sanitized tests ---"
+    ctest --test-dir "${buildDirectory}" \
+          --output-on-failure \
+          --tests-regex "_sanitized$"
 }
 
 # --- Parse arguments ---
 shouldClean=false
-shouldRunSanitized=false
-shouldRun=false
+shouldTest=false
+shouldSan=false
 
 for argument in "$@"; do
     case "${argument}" in
         clean) shouldClean=true ;;
-        san)   shouldRunSanitized=true ;;
-        run)   shouldRun=true ;;
+        test)  shouldTest=true  ;;
+        san)   shouldSan=true   ;;
     esac
 done
 
 [[ "${shouldClean}" == true ]] && cleanBuildDirectory
 configureBuildSystem
+buildAllTargets
 
-if [[ "${shouldRunSanitized}" == true ]]; then
-    buildSanitizedTarget
-    echo "--- Running sanitized binary ---"
-    "${sanitizedBinary}"
-else
-    buildAllTargets
-    [[ "${shouldRun}" == true ]] && runValidationBinary
+if   [[ "${shouldSan}"  == true ]]; then runSanitizedTests
+elif [[ "${shouldTest}" == true ]]; then runAllTests
 fi
 
 echo "--- Done ---"
