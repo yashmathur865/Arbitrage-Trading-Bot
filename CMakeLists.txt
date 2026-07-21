@@ -101,6 +101,7 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/harness/src/LatencyProbe.cpp
     engine/harness/src/LogRecord.cpp
     engine/harness/src/AsyncLogger.cpp
+    engine/harness/src/MarketDataRecorder.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -115,6 +116,7 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/LatencyProbeTests.cpp
     engine/validation/src/LogRecordTests.cpp
     engine/validation/src/AsyncLoggerTests.cpp
+    engine/validation/src/MarketDataRecorderTests.cpp
 )
 
 # ---------------------------------------------------------------------------
