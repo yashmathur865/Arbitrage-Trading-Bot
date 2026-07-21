@@ -98,6 +98,9 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/platform/src/ThreadControl.cpp
     engine/harness/src/CpuClock.cpp
     engine/harness/src/LatencyHistogram.cpp
+    engine/harness/src/LatencyProbe.cpp
+    engine/harness/src/LogRecord.cpp
+    engine/harness/src/AsyncLogger.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -109,6 +112,9 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/SpscRingTests.cpp
     engine/validation/src/CpuClockTests.cpp
     engine/validation/src/LatencyHistogramTests.cpp
+    engine/validation/src/LatencyProbeTests.cpp
+    engine/validation/src/LogRecordTests.cpp
+    engine/validation/src/AsyncLoggerTests.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -127,6 +133,27 @@ target_compile_options(engine_tests PRIVATE
     $<$<CONFIG:Debug>:-g -O0>
 )
 gtest_discover_tests(engine_tests)
+
+# ---------------------------------------------------------------------------
+# Link Time Optimisation (LTO) — release build of engine_tests only.
+#
+# Moving LatencyProbe ctor/dtor and LogRecord::build() to their own .cpp files
+# (correct architecture) prevents the compiler from inlining them across TU
+# boundaries at compile time.  LTO re-enables that at link time with zero
+# code-organisation compromise.
+#
+# Deliberately NOT applied to engine_tests_sanitized: ASan/UBSan builds stay
+# simple, fast, and free of any LTO/sanitizer interaction edge cases.
+# ---------------------------------------------------------------------------
+include(CheckIPOSupported)
+check_ipo_supported(RESULT isIpoSupported OUTPUT ipoCheckOutput LANGUAGES CXX)
+if(isIpoSupported)
+    set_property(TARGET engine_tests
+                 PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+    message(STATUS "LTO: enabled for engine_tests Release build")
+else()
+    message(STATUS "LTO: not supported on this toolchain (${ipoCheckOutput})")
+endif()
 
 # ---------------------------------------------------------------------------
 # Target: engine_tests_sanitized  (ASan + UBSan — catches memory bugs)
