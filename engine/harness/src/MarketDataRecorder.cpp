@@ -6,7 +6,6 @@
 #include <chrono>
 #include <cstring>
 #include <ctime>
-#include <stdexcept>
 
 namespace arbitrage::harness {
 
@@ -67,9 +66,10 @@ void MarketDataRecorder::start()
     outputFile_ = std::fopen(currentRecordingFilePath_.c_str(), "wb");
     if (outputFile_ == nullptr)
     {
-        throw std::runtime_error(
-            "MarketDataRecorder: failed to open recording file: "
-            + currentRecordingFilePath_);
+        std::fprintf(stderr,
+                     "FATAL MarketDataRecorder: failed to open recording file: %s\n",
+                     currentRecordingFilePath_.c_str());
+        std::abort();
     }
 
     stopRequested_.store(false, std::memory_order_relaxed);
@@ -189,9 +189,10 @@ MarketDataReplayReader::MarketDataReplayReader(std::string_view binaryFilePath)
     inputFile_ = std::fopen(std::string{ binaryFilePath }.c_str(), "rb");
     if (inputFile_ == nullptr)
     {
-        throw std::runtime_error(
-            "MarketDataReplayReader: failed to open file: "
-            + std::string{ binaryFilePath });
+        std::fprintf(stderr,
+                     "FATAL MarketDataReplayReader: failed to open file: %s\n",
+                     std::string{ binaryFilePath }.c_str());
+        std::abort();
     }
 
     // Compute total record count from file size.

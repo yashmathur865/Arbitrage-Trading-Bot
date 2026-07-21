@@ -6,7 +6,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <stdexcept>
 
 namespace arbitrage::harness {
 
@@ -84,8 +83,10 @@ void AsyncLogger::start()
     outputFile_ = std::fopen(outputFilePath_.c_str(), "w");
     if (outputFile_ == nullptr)
     {
-        throw std::runtime_error(
-            "AsyncLogger: failed to open output file: " + outputFilePath_);
+        std::fprintf(stderr,
+                     "FATAL AsyncLogger: failed to open output file: %s\n",
+                     outputFilePath_.c_str());
+        std::abort();
     }
 
     stopRequested_.store(false, std::memory_order_relaxed);

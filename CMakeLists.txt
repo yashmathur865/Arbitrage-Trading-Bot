@@ -102,6 +102,7 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/harness/src/LogRecord.cpp
     engine/harness/src/AsyncLogger.cpp
     engine/harness/src/MarketDataRecorder.cpp
+    engine/harness/src/Harness.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -176,4 +177,28 @@ gtest_discover_tests(engine_tests_sanitized TEST_SUFFIX _sanitized)
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     message(STATUS "No build type specified — defaulting to Release")
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+# ---------------------------------------------------------------------------
+# Target: harness_validation  (standalone Phase 0 smoke test + self-measurement)
+#
+# Not a GTest binary — has its own main().  Uses engine-grade compiler flags
+# (-fno-exceptions, -O3 -march=native) and LTO so measured latencies reflect
+# production conditions.
+# ---------------------------------------------------------------------------
+add_executable(harness_validation
+    engine/validation/src/HarnessValidation.cpp
+    ${ARBITRAGE_ENGINE_SOURCES}
+)
+target_link_libraries(harness_validation PRIVATE
+    arbitrage_engine_options
+    Threads::Threads
+)
+target_compile_options(harness_validation PRIVATE
+    $<$<CONFIG:Release>:-O3 -march=native -DNDEBUG>
+    $<$<CONFIG:Debug>:-g -O0>
+)
+if(isIpoSupported)
+    set_property(TARGET harness_validation
+                 PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 endif()
