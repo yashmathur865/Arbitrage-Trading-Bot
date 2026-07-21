@@ -4,13 +4,16 @@
 // LatencyHistogramTests.cpp — validates bucket mapping, percentile accuracy,
 // bimodal tail detection, monotonicity, and reset behaviour.
 //
-// Bucket mapping reference (std::bit_width):
-//   0 ns         → bucket  0, lower bound      0 ns
-//   1 ns         → bucket  1, lower bound      1 ns
-//   100 ns       → bucket  7, lower bound     64 ns
-//   1,000 ns     → bucket 10, lower bound    512 ns  (1 µs range)
-//   10,000 ns    → bucket 14, lower bound  8,192 ns  (10 µs range)
-//   1,000,000 ns → bucket 20, lower bound 524,288 ns (1 ms range)
+// Bucket mapping reference (HDR sub-bucket design, kSubBucketBitCount = 4):
+//   Fine range (0–15 ns): 1 ns resolution, bucket index == value.
+//   Coarse range: each power-of-two band is split into 16 linear sub-buckets.
+//
+//   0 ns         → bucket   0, lower bound         0 ns
+//   1 ns         → bucket   1, lower bound         1 ns
+//   100 ns       → bucket  57, lower bound       100 ns  (4 ns sub-bucket width)
+//   1,000 ns     → bucket 111, lower bound       992 ns  (32 ns sub-bucket width)
+//   10,000 ns    → bucket 163, lower bound     9,728 ns  (512 ns sub-bucket width)
+//   1,000,000 ns → bucket 270, lower bound   983,040 ns  (32768 ns sub-bucket width)
 
 using arbitrage::harness::LatencyHistogram;
 using arbitrage::harness::NanosecondDuration;
@@ -75,28 +78,30 @@ TEST(LatencyHistogram, OneMicrosecondSampleMapsToCorrectBucket)
 {
     LatencyHistogram histogram{ "one_us_test" };
 
-    // 1,000 ns: bit_width(1000) = 10, bucket 10, lower bound = 2^9 = 512 ns
+    // 1,000 ns: order = 9, coarseLevel = 5, subBucket = 15, flat = 111,
+    // lower bound = (16 + 15) << 5 = 31 * 32 = 992 ns.
     constexpr int64_t kOneMicrosecondNanoseconds = 1'000;
-    constexpr int64_t kExpectedBucketLowerBound  =   512;
+    constexpr int64_t kExpectedBucketLowerBound  =   992;
 
     histogram.recordSample(NanosecondDuration{ kOneMicrosecondNanoseconds });
 
     EXPECT_EQ(histogram.p50().nanoseconds, kExpectedBucketLowerBound)
-        << "1µs sample should map to bucket with lower bound 512 ns";
+        << "1µs sample should map to bucket with lower bound 992 ns";
 }
 
 TEST(LatencyHistogram, OneMillisecondSampleMapsToCorrectBucket)
 {
     LatencyHistogram histogram{ "one_ms_test" };
 
-    // 1,000,000 ns: bit_width(1000000) = 20, bucket 20, lower bound = 2^19 = 524,288 ns
+    // 1,000,000 ns: order = 19, coarseLevel = 15, subBucket = 14, flat = 270,
+    // lower bound = (16 + 14) << 15 = 30 * 32768 = 983,040 ns.
     constexpr int64_t kOneMillisecondNanoseconds = 1'000'000;
-    constexpr int64_t kExpectedBucketLowerBound  =   524'288;
+    constexpr int64_t kExpectedBucketLowerBound  =   983'040;
 
     histogram.recordSample(NanosecondDuration{ kOneMillisecondNanoseconds });
 
     EXPECT_EQ(histogram.p50().nanoseconds, kExpectedBucketLowerBound)
-        << "1ms sample should map to bucket with lower bound 524,288 ns";
+        << "1ms sample should map to bucket with lower bound 983,040 ns";
 }
 
 // ---------------------------------------------------------------------------
@@ -107,10 +112,10 @@ TEST(LatencyHistogram, OneMillionUniformSamplesProduceConsistentPercentiles)
 {
     LatencyHistogram histogram{ "uniform_test" };
 
-    // All samples at exactly 1µs → all land in bucket 10 (lower bound 512 ns)
+    // All samples at exactly 1µs → all land in bucket 111 (lower bound 992 ns)
     constexpr uint64_t kSampleCount             = 1'000'000;
     constexpr int64_t  kSampleNanoseconds       = 1'000;
-    constexpr int64_t  kExpectedBucketLowerBound =   512;
+    constexpr int64_t  kExpectedBucketLowerBound =   992;
 
     for (uint64_t sampleIndex = 0; sampleIndex < kSampleCount; ++sampleIndex)
         histogram.recordSample(NanosecondDuration{ kSampleNanoseconds });
@@ -132,15 +137,15 @@ TEST(LatencyHistogram, BimodalDistributionTailAppearsAtCorrectPercentile)
     LatencyHistogram histogram{ "bimodal_test" };
 
     // 990,000 samples at 1µs (fast path) + 10,000 samples at 1ms (slow outliers)
-    // p99  = 990,000th sample → still in the 1µs bucket (lower bound 512 ns)
-    // p999 = 999,000th sample → into the 1ms bucket (lower bound 524,288 ns)
+    // p99  = 990,000th sample → still in the 1µs bucket (lower bound 992 ns)
+    // p999 = 999,000th sample → into the 1ms bucket (lower bound 983,040 ns)
 
     constexpr uint64_t kFastSampleCount       = 990'000;
     constexpr uint64_t kSlowSampleCount       =  10'000;
     constexpr int64_t  kFastNanoseconds       =   1'000;   // 1 µs
     constexpr int64_t  kSlowNanoseconds       = 1'000'000; // 1 ms
-    constexpr int64_t  kFastBucketLowerBound  =     512;   // bucket 10
-    constexpr int64_t  kSlowBucketLowerBound  = 524'288;   // bucket 20
+    constexpr int64_t  kFastBucketLowerBound  =     992;   // bucket 111
+    constexpr int64_t  kSlowBucketLowerBound  = 983'040;   // bucket 270
 
     for (uint64_t fastIndex = 0; fastIndex < kFastSampleCount; ++fastIndex)
         histogram.recordSample(NanosecondDuration{ kFastNanoseconds });
@@ -150,11 +155,11 @@ TEST(LatencyHistogram, BimodalDistributionTailAppearsAtCorrectPercentile)
 
     // p99 must be in the fast (1µs) bucket — the outliers haven't appeared yet
     EXPECT_EQ(histogram.p99().nanoseconds, kFastBucketLowerBound)
-        << "p99 should reflect the fast cluster (1µs), not the slow tail";
+        << "p99 should reflect the fast cluster (1µs lower bound 992 ns), not the slow tail";
 
     // p999 must be in the slow (1ms) bucket — the tail is captured here
     EXPECT_EQ(histogram.p999().nanoseconds, kSlowBucketLowerBound)
-        << "p999 should reveal the slow outliers (1ms), not the fast cluster";
+        << "p999 should reveal the slow outliers (1ms lower bound 983040 ns), not the fast cluster";
 
     // The two are different — confirming the histogram separates the distributions
     EXPECT_LT(histogram.p99().nanoseconds, histogram.p999().nanoseconds)
