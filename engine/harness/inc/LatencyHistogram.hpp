@@ -53,7 +53,8 @@ inline constexpr std::size_t kBucketCount =
 
 // Maximum simultaneous LatencyHistogram instances across the whole process.
 // Raise this constant if you add more measurement points.
-inline constexpr std::size_t kMaxHistogramInstances = 16u;
+// TLS cost per thread: 64 × 7744 bytes ≈ 484 KB (dynamic TLS, not stack).
+inline constexpr std::size_t kMaxHistogramInstances = 64u;
 
 // Maximum threads that may call recordSample() on any single histogram.
 inline constexpr std::size_t kMaxRecordingThreads   =  8u;

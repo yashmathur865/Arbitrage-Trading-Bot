@@ -71,6 +71,12 @@ target_link_options(arbitrage_sanitizer_options INTERFACE
 find_package(Threads REQUIRED)
 
 # ---------------------------------------------------------------------------
+# OpenSSL — required for TLS (Phase 1 ingest layer).
+# Install on Ubuntu: sudo apt install libssl-dev
+# ---------------------------------------------------------------------------
+find_package(OpenSSL REQUIRED)
+
+# ---------------------------------------------------------------------------
 # Google Test — downloaded and built automatically on first configure.
 # Requires internet access on first run; cached in the build tree after that.
 # ---------------------------------------------------------------------------
@@ -103,6 +109,7 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/harness/src/AsyncLogger.cpp
     engine/harness/src/MarketDataRecorder.cpp
     engine/harness/src/Harness.cpp
+    engine/network/src/TlsConnection.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -118,6 +125,7 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/LogRecordTests.cpp
     engine/validation/src/AsyncLoggerTests.cpp
     engine/validation/src/MarketDataRecorderTests.cpp
+    engine/validation/src/TlsConnectionTests.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -129,6 +137,8 @@ target_link_libraries(engine_tests PRIVATE
     arbitrage_base_options
     GTest::gtest_main
     GTest::gmock
+    OpenSSL::SSL
+    OpenSSL::Crypto
     Threads::Threads
 )
 target_compile_options(engine_tests PRIVATE
@@ -167,6 +177,8 @@ target_link_libraries(engine_tests_sanitized PRIVATE
     arbitrage_sanitizer_options
     GTest::gtest_main
     GTest::gmock
+    OpenSSL::SSL
+    OpenSSL::Crypto
     Threads::Threads
 )
 gtest_discover_tests(engine_tests_sanitized TEST_SUFFIX _sanitized)
@@ -192,6 +204,8 @@ add_executable(harness_validation
 )
 target_link_libraries(harness_validation PRIVATE
     arbitrage_engine_options
+    OpenSSL::SSL
+    OpenSSL::Crypto
     Threads::Threads
 )
 target_compile_options(harness_validation PRIVATE
