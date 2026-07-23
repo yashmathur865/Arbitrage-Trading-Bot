@@ -70,35 +70,35 @@ TlsResult TlsConnection::connect(std::string_view hostname,
     // -----------------------------------------------------------------------
     // 2. Iterate resolved addresses; stop at the first successful TCP connect.
     // -----------------------------------------------------------------------
-    int newSocketFd = -1;
-    for (const struct addrinfo* addr = addrInfoList;
-         addr != nullptr;
-         addr = addr->ai_next)
+    int newSocketFileDescriptor = -1;
+    for (const struct addrinfo* candidateAddress = addrInfoList;
+         candidateAddress != nullptr;
+         candidateAddress = candidateAddress->ai_next)
     {
-        newSocketFd = ::socket(addr->ai_family,
-                               addr->ai_socktype,
-                               addr->ai_protocol);
-        if (newSocketFd < 0)
+        newSocketFileDescriptor = ::socket(candidateAddress->ai_family,
+                               candidateAddress->ai_socktype,
+                               candidateAddress->ai_protocol);
+        if (newSocketFileDescriptor < 0)
             continue;
 
         // Disable Nagle's algorithm: outgoing SUBSCRIBE and PONG frames are
         // sent immediately rather than buffered for up to 40 ms by the OS.
-        const int nodelay = 1;
-        ::setsockopt(newSocketFd, IPPROTO_TCP, TCP_NODELAY,
-                     &nodelay, static_cast<socklen_t>(sizeof(nodelay)));
+        const int noDelayFlag = 1;
+        ::setsockopt(newSocketFileDescriptor, IPPROTO_TCP, TCP_NODELAY,
+                     &noDelayFlag, static_cast<socklen_t>(sizeof(noDelayFlag)));
 
-        if (::connect(newSocketFd, addr->ai_addr, addr->ai_addrlen) == 0)
+        if (::connect(newSocketFileDescriptor, candidateAddress->ai_addr, candidateAddress->ai_addrlen) == 0)
             break;          // connected successfully
 
-        ::close(newSocketFd);
-        newSocketFd = -1;
+        ::close(newSocketFileDescriptor);
+        newSocketFileDescriptor = -1;
     }
     ::freeaddrinfo(addrInfoList);
 
-    if (newSocketFd < 0)
+    if (newSocketFileDescriptor < 0)
         return TlsResult::ConnectionFailed;
 
-    socketFd_ = newSocketFd;
+    socketFd_ = newSocketFileDescriptor;
 
     // -----------------------------------------------------------------------
     // 3. Create TLS context with full peer certificate verification.
@@ -111,40 +111,40 @@ TlsResult TlsConnection::connect(std::string_view hostname,
         close();
         return TlsResult::HandshakeFailed;
     }
-    SSL_CTX* ctx = static_cast<SSL_CTX*>(sslContext_);
+    SSL_CTX* sslContext = static_cast<SSL_CTX*>(sslContext_);
 
     // Load the system CA certificate bundle (e.g. /etc/ssl/certs on Ubuntu).
-    SSL_CTX_set_default_verify_paths(ctx);
+    SSL_CTX_set_default_verify_paths(sslContext);
 
     // Require the peer to present a valid certificate.
-    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
+    SSL_CTX_set_verify(sslContext, SSL_VERIFY_PEER, nullptr);
 
     // -----------------------------------------------------------------------
     // 4. Create the SSL object, attach it to the socket, set SNI hostname.
     //    Assign to member immediately so close() handles cleanup on failure.
     // -----------------------------------------------------------------------
-    ssl_ = SSL_new(ctx);
+    ssl_ = SSL_new(sslContext);
     if (ssl_ == nullptr)
     {
         close();
         return TlsResult::HandshakeFailed;
     }
-    SSL* ssl = static_cast<SSL*>(ssl_);
+    SSL* sslHandle = static_cast<SSL*>(ssl_);
 
-    SSL_set_fd(ssl, socketFd_);
+    SSL_set_fd(sslHandle, socketFd_);
 
     // Server Name Indication — required for virtual-host TLS (Binance uses it).
     // The cast is necessary because the OpenSSL macro's signature predates C++
     // const-correctness; the underlying string is never modified.
-    SSL_set_tlsext_host_name(ssl, const_cast<char*>(hostnameStr.c_str()));
+    SSL_set_tlsext_host_name(sslHandle, const_cast<char*>(hostnameStr.c_str()));
 
     // -----------------------------------------------------------------------
     // 5. Perform TLS handshake.
     // -----------------------------------------------------------------------
-    if (SSL_connect(ssl) != 1)
+    if (SSL_connect(sslHandle) != 1)
     {
         // Capture the verify result before close() releases the SSL object.
-        const long verifyResult = SSL_get_verify_result(ssl);
+        const long verifyResult = SSL_get_verify_result(sslHandle);
         close();
         return (verifyResult != X509_V_OK)
             ? TlsResult::CertificateVerificationFailed
@@ -164,19 +164,19 @@ TlsResult TlsConnection::sendBytes(const uint8_t* buffer,
     if (!isConnected())
         return TlsResult::NotConnected;
 
-    SSL* ssl = static_cast<SSL*>(ssl_);
+    SSL* sslHandle = static_cast<SSL*>(ssl_);
 
     std::size_t bytesSent = 0;
     while (bytesSent < byteCount)
     {
-        const int written = SSL_write(ssl,
+        const int written = SSL_write(sslHandle,
                                       buffer + bytesSent,
                                       static_cast<int>(byteCount - bytesSent));
         if (written <= 0)
         {
             // On a blocking socket SSL_ERROR_WANT_WRITE should not occur,
             // but guard anyway to avoid an infinite loop.
-            const int sslError = SSL_get_error(ssl, written);
+            const int sslError = SSL_get_error(sslHandle, written);
             if (sslError == SSL_ERROR_WANT_WRITE)
                 continue;
             return TlsResult::SendFailed;
@@ -195,8 +195,8 @@ int TlsConnection::receiveBytes(uint8_t* buffer, std::size_t maxBytes) noexcept
     if (!isConnected())
         return -1;
 
-    SSL* ssl = static_cast<SSL*>(ssl_);
-    const int bytesRead = SSL_read(ssl,
+    SSL* sslHandle = static_cast<SSL*>(ssl_);
+    const int bytesRead = SSL_read(sslHandle,
                                    buffer,
                                    static_cast<int>(maxBytes));
     if (bytesRead == 0)
@@ -204,7 +204,7 @@ int TlsConnection::receiveBytes(uint8_t* buffer, std::size_t maxBytes) noexcept
 
     if (bytesRead < 0)
     {
-        const int sslError = SSL_get_error(ssl, bytesRead);
+        const int sslError = SSL_get_error(sslHandle, bytesRead);
         // WANT_READ / WANT_WRITE are transient (TLS renegotiation on a blocking
         // socket, or future epoll integration in Phase B).  The connection
         // remains valid — callers check isConnected() to distinguish a transient

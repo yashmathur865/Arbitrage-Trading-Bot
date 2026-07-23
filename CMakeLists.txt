@@ -111,6 +111,7 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/harness/src/Harness.cpp
     engine/network/src/TlsConnection.cpp
     engine/network/src/WebSocketClient.cpp
+    engine/network/src/HttpRestClient.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -128,6 +129,7 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/MarketDataRecorderTests.cpp
     engine/validation/src/TlsConnectionTests.cpp
     engine/validation/src/WebSocketClientTests.cpp
+    engine/validation/src/HttpRestClientTests.cpp
 )
 
 # ---------------------------------------------------------------------------

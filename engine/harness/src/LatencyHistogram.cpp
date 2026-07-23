@@ -61,13 +61,13 @@ int64_t LatencyHistogram::lowerBoundOfBucketNanoseconds(
     const std::size_t temp             = flatBucketIndex - detail::kSubBucketCount;
     const std::size_t coarseLevelIndex = temp >> detail::kSubBucketBitCount;
     const std::size_t subBucketIndex   = temp &  (detail::kSubBucketCount - 1u);
-    const std::size_t shift            = coarseLevelIndex;
+    const std::size_t bitShiftAmount    = coarseLevelIndex;
 
     // The operands are already std::size_t (uint64_t on 64-bit), so shifting by
     // up to 58 is well-defined.  The explicit cast to uint64_t makes the intent
     // self-documenting: we unconditionally need 64-bit shift space here.
     return static_cast<int64_t>(
-        static_cast<uint64_t>(detail::kSubBucketCount + subBucketIndex) << shift
+        static_cast<uint64_t>(detail::kSubBucketCount + subBucketIndex) << bitShiftAmount
     );
 }
 

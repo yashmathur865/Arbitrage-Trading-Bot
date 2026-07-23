@@ -48,10 +48,10 @@ namespace detail {
 // Returns the number of bytes written, or 0 if outputBuffer is too small.
 [[nodiscard]] std::size_t buildMaskedFrame(
     uint8_t        opcode,
-    bool           finBit,
+    bool           isFinalFragment,
     const uint8_t* payload,
     std::size_t    payloadSize,
-    const uint8_t  maskKey[4],
+    const uint8_t  maskingKey[4],
     uint8_t*       outputBuffer,
     std::size_t    outputCapacity) noexcept;
 

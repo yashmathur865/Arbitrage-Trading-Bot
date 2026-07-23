@@ -47,18 +47,18 @@ void base64Encode(const uint8_t* input,
     std::size_t outputIndex = 0u;
     for (std::size_t inputIndex = 0u; inputIndex < inputLength; inputIndex += 3u)
     {
-        const uint32_t b0 = input[inputIndex];
-        const uint32_t b1 = (inputIndex + 1u < inputLength)
+        const uint32_t firstByte  = input[inputIndex];
+        const uint32_t secondByte = (inputIndex + 1u < inputLength)
                             ? input[inputIndex + 1u] : 0u;
-        const uint32_t b2 = (inputIndex + 2u < inputLength)
+        const uint32_t thirdByte  = (inputIndex + 2u < inputLength)
                             ? input[inputIndex + 2u] : 0u;
 
-        output[outputIndex++] = kBase64Table[(b0 >> 2u) & 0x3Fu];
-        output[outputIndex++] = kBase64Table[((b0 << 4u) | (b1 >> 4u)) & 0x3Fu];
+        output[outputIndex++] = kBase64Table[(firstByte >> 2u) & 0x3Fu];
+        output[outputIndex++] = kBase64Table[((firstByte << 4u) | (secondByte >> 4u)) & 0x3Fu];
         output[outputIndex++] = (inputIndex + 1u < inputLength)
-            ? kBase64Table[((b1 << 2u) | (b2 >> 6u)) & 0x3Fu] : '=';
+            ? kBase64Table[((secondByte << 2u) | (thirdByte >> 6u)) & 0x3Fu] : '=';
         output[outputIndex++] = (inputIndex + 2u < inputLength)
-            ? kBase64Table[b2 & 0x3Fu] : '=';
+            ? kBase64Table[thirdByte & 0x3Fu] : '=';
     }
     output[outputIndex] = '\0';
 }
@@ -91,10 +91,10 @@ namespace detail {
 
 std::size_t buildMaskedFrame(
     uint8_t        opcode,
-    bool           finBit,
+    bool           isFinalFragment,
     const uint8_t* payload,
     std::size_t    payloadSize,
-    const uint8_t  maskKey[4],
+    const uint8_t  maskingKey[4],
     uint8_t*       outputBuffer,
     std::size_t    outputCapacity) noexcept
 {
@@ -107,41 +107,41 @@ std::size_t buildMaskedFrame(
     if (requiredSize > outputCapacity)
         return 0u;
 
-    std::size_t index = 0u;
+    std::size_t outputIndex = 0u;
 
     // Byte 0: FIN bit + opcode.
-    outputBuffer[index++] = (finBit ? kFinBit : 0x00u) | (opcode & 0x0Fu);
+    outputBuffer[outputIndex++] = (isFinalFragment ? kFinBit : 0x00u) | (opcode & 0x0Fu);
 
     // Byte 1 (+ extended length): MASK bit + payload length.
     if (payloadSize <= 125u)
     {
-        outputBuffer[index++] = kMaskBit | static_cast<uint8_t>(payloadSize);
+        outputBuffer[outputIndex++] = kMaskBit | static_cast<uint8_t>(payloadSize);
     }
     else if (payloadSize <= 65535u)
     {
-        outputBuffer[index++] = kMaskBit | 126u;
-        outputBuffer[index++] = static_cast<uint8_t>((payloadSize >> 8u) & 0xFFu);
-        outputBuffer[index++] = static_cast<uint8_t>( payloadSize        & 0xFFu);
+        outputBuffer[outputIndex++] = kMaskBit | 126u;
+        outputBuffer[outputIndex++] = static_cast<uint8_t>((payloadSize >> 8u) & 0xFFu);
+        outputBuffer[outputIndex++] = static_cast<uint8_t>( payloadSize        & 0xFFu);
     }
     else
     {
-        outputBuffer[index++] = kMaskBit | 127u;
-        for (int shift = 56; shift >= 0; shift -= 8)
-            outputBuffer[index++] =
-                static_cast<uint8_t>((payloadSize >> static_cast<unsigned>(shift)) & 0xFFu);
+        outputBuffer[outputIndex++] = kMaskBit | 127u;
+        for (int byteShiftAmount = 56; byteShiftAmount >= 0; byteShiftAmount -= 8)
+            outputBuffer[outputIndex++] =
+                static_cast<uint8_t>((payloadSize >> static_cast<unsigned>(byteShiftAmount)) & 0xFFu);
     }
 
     // Masking key (4 bytes).
-    outputBuffer[index++] = maskKey[0];
-    outputBuffer[index++] = maskKey[1];
-    outputBuffer[index++] = maskKey[2];
-    outputBuffer[index++] = maskKey[3];
+    outputBuffer[outputIndex++] = maskingKey[0];
+    outputBuffer[outputIndex++] = maskingKey[1];
+    outputBuffer[outputIndex++] = maskingKey[2];
+    outputBuffer[outputIndex++] = maskingKey[3];
 
     // Masked payload.
     for (std::size_t payloadIndex = 0u; payloadIndex < payloadSize; ++payloadIndex)
-        outputBuffer[index++] = payload[payloadIndex] ^ maskKey[payloadIndex % 4u];
+        outputBuffer[outputIndex++] = payload[payloadIndex] ^ maskingKey[payloadIndex % 4u];
 
-    return index;
+    return outputIndex;
 }
 
 }  // namespace detail
@@ -150,13 +150,13 @@ std::size_t buildMaskedFrame(
 // WebSocketClient private helpers
 // ---------------------------------------------------------------------------
 
-bool WebSocketClient::readExact(uint8_t* buffer, std::size_t count) noexcept
+bool WebSocketClient::readExact(uint8_t* buffer, std::size_t byteCount) noexcept
 {
     std::size_t totalRead = 0u;
-    while (totalRead < count)
+    while (totalRead < byteCount)
     {
         const int bytesRead = tlsConnection_->receiveBytes(
-            buffer + totalRead, count - totalRead);
+            buffer + totalRead, byteCount - totalRead);
         if (bytesRead <= 0)
         {
             isConnected_ = false;
@@ -182,13 +182,13 @@ WebSocketResult WebSocketClient::sendFrame(
     uint8_t frameBuffer[kMaxOutgoingPayloadSize + 14u];
 
     // Generate a cryptographically random 4-byte masking key (required by RFC 6455).
-    uint8_t maskKey[4];
-    RAND_bytes(maskKey, 4);
+    uint8_t maskingKey[4];
+    RAND_bytes(maskingKey, 4);
 
     const std::size_t frameSize = detail::buildMaskedFrame(
         opcode, true /* FIN */,
         payload, payloadSize,
-        maskKey, frameBuffer, sizeof(frameBuffer));
+        maskingKey, frameBuffer, sizeof(frameBuffer));
 
     if (frameSize == 0u)
         return WebSocketResult::FrameError;
@@ -355,42 +355,42 @@ int WebSocketClient::readNextTextFrame(uint8_t*    destinationBuffer,
         if (!readExact(header, 2u))
             return -1;
 
-        const bool    finBit   = (header[0] & 0x80u) != 0u;
-        const uint8_t opcode   = header[0] & 0x0Fu;
-        const bool    isMasked = (header[1] & 0x80u) != 0u;
-        const uint8_t len7     = header[1] & 0x7Fu;
+        const bool    isFinalFragment = (header[0] & 0x80u) != 0u;
+        const uint8_t opcode          = header[0] & 0x0Fu;
+        const bool    isMasked        = (header[1] & 0x80u) != 0u;
+        const uint8_t compactPayloadLength = header[1] & 0x7Fu;
 
         // -------------------------------------------------------------------
         // Extended payload length (RFC 6455 §5.2).
         // -------------------------------------------------------------------
-        std::size_t payloadSize = len7;
-        if (len7 == 126u)
+        std::size_t payloadSize = compactPayloadLength;
+        if (compactPayloadLength == 126u)
         {
-            uint8_t extLen[2];
-            if (!readExact(extLen, 2u))
+            uint8_t extendedPayloadLengthBytes[2];
+            if (!readExact(extendedPayloadLengthBytes, 2u))
                 return -1;
-            payloadSize = (static_cast<std::size_t>(extLen[0]) << 8u)
-                        |  static_cast<std::size_t>(extLen[1]);
+            payloadSize = (static_cast<std::size_t>(extendedPayloadLengthBytes[0]) << 8u)
+                        |  static_cast<std::size_t>(extendedPayloadLengthBytes[1]);
         }
-        else if (len7 == 127u)
+        else if (compactPayloadLength == 127u)
         {
-            uint8_t extLen[8];
-            if (!readExact(extLen, 8u))
+            uint8_t extendedPayloadLengthBytes[8];
+            if (!readExact(extendedPayloadLengthBytes, 8u))
                 return -1;
             payloadSize = 0u;
             for (int byteIndex = 0; byteIndex < 8; ++byteIndex)
                 payloadSize = (payloadSize << 8u)
-                            | static_cast<std::size_t>(extLen[byteIndex]);
+                            | static_cast<std::size_t>(extendedPayloadLengthBytes[byteIndex]);
         }
 
         // -------------------------------------------------------------------
         // Masking key (server-to-client frames must NOT be masked per RFC 6455,
         // but we handle it defensively).
         // -------------------------------------------------------------------
-        uint8_t maskKey[4] = { 0, 0, 0, 0 };
+        uint8_t maskingKey[4] = { 0, 0, 0, 0 };
         if (isMasked)
         {
-            if (!readExact(maskKey, 4u))
+            if (!readExact(maskingKey, 4u))
                 return -1;
         }
 
@@ -411,7 +411,7 @@ int WebSocketClient::readNextTextFrame(uint8_t*    destinationBuffer,
             if (isMasked)
             {
                 for (std::size_t byteIndex = 0u; byteIndex < payloadSize; ++byteIndex)
-                    controlPayload[byteIndex] ^= maskKey[byteIndex % 4u];
+                    controlPayload[byteIndex] ^= maskingKey[byteIndex % 4u];
             }
 
             if (opcode == kOpcodePing)
@@ -446,9 +446,9 @@ int WebSocketClient::readNextTextFrame(uint8_t*    destinationBuffer,
         {
             // New message — reset assembly state.
             assemblyBufferUsed_ = 0u;
-            isAssembling_       = !finBit;  // true only if this is the first fragment
+            isAssembling_       = !isFinalFragment;  // true only if this is the first fragment
 
-            if (finBit)
+            if (isFinalFragment)
             {
                 // Non-fragmented message: read directly into the caller's buffer.
                 if (payloadSize > bufferCapacity)
@@ -460,7 +460,7 @@ int WebSocketClient::readNextTextFrame(uint8_t*    destinationBuffer,
                 if (isMasked)
                 {
                     for (std::size_t byteIndex = 0u; byteIndex < payloadSize; ++byteIndex)
-                        destinationBuffer[byteIndex] ^= maskKey[byteIndex % 4u];
+                        destinationBuffer[byteIndex] ^= maskingKey[byteIndex % 4u];
                 }
                 return static_cast<int>(payloadSize);
             }
@@ -479,11 +479,11 @@ int WebSocketClient::readNextTextFrame(uint8_t*    destinationBuffer,
         {
             for (std::size_t byteIndex = 0u; byteIndex < payloadSize; ++byteIndex)
                 assemblyBuffer_[assemblyBufferUsed_ + byteIndex] ^=
-                    maskKey[byteIndex % 4u];
+                    maskingKey[byteIndex % 4u];
         }
         assemblyBufferUsed_ += payloadSize;
 
-        if (finBit)
+        if (isFinalFragment)
         {
             // Final fragment: deliver the fully assembled message to the caller.
             if (assemblyBufferUsed_ > bufferCapacity)

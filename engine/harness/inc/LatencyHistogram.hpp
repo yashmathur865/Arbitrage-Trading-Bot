@@ -105,9 +105,9 @@ class LatencyHistogram
             return static_cast<std::size_t>(value);
         }
 
-        const std::size_t shift            = order - detail::kSubBucketBitCount;
+        const std::size_t bitShiftAmount   = order - detail::kSubBucketBitCount;
         const std::size_t subBucketIndex   =
-            static_cast<std::size_t>(value >> shift) & (detail::kSubBucketCount - 1u);
+            static_cast<std::size_t>(value >> bitShiftAmount) & (detail::kSubBucketCount - 1u);
         const std::size_t coarseLevelIndex = order - detail::kSubBucketBitCount;
 
         return detail::kSubBucketCount
