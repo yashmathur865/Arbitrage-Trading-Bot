@@ -93,6 +93,18 @@ set(BUILD_GMOCK             ON CACHE BOOL "" FORCE)
 set(INSTALL_GTEST          OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
+# ---------------------------------------------------------------------------
+# simdjson — SIMD JSON parsing for Binance depth-update frames (Phase 1).
+# The only place in the engine that parses raw JSON is BinanceDepthParser.
+# ---------------------------------------------------------------------------
+FetchContent_Declare(
+    simdjson
+    GIT_REPOSITORY https://github.com/simdjson/simdjson.git
+    GIT_TAG        v3.6.0
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(simdjson)
+
 include(GoogleTest)
 enable_testing()
 
@@ -112,6 +124,7 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/network/src/TlsConnection.cpp
     engine/network/src/WebSocketClient.cpp
     engine/network/src/HttpRestClient.cpp
+    engine/exchange/src/BinanceDepthParser.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -130,6 +143,7 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/TlsConnectionTests.cpp
     engine/validation/src/WebSocketClientTests.cpp
     engine/validation/src/HttpRestClientTests.cpp
+    engine/validation/src/BinanceDepthParserTests.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -143,6 +157,7 @@ target_link_libraries(engine_tests PRIVATE
     GTest::gmock
     OpenSSL::SSL
     OpenSSL::Crypto
+    simdjson
     Threads::Threads
 )
 target_compile_options(engine_tests PRIVATE
@@ -183,6 +198,7 @@ target_link_libraries(engine_tests_sanitized PRIVATE
     GTest::gmock
     OpenSSL::SSL
     OpenSSL::Crypto
+    simdjson
     Threads::Threads
 )
 gtest_discover_tests(engine_tests_sanitized TEST_SUFFIX _sanitized)
@@ -210,6 +226,7 @@ target_link_libraries(harness_validation PRIVATE
     arbitrage_engine_options
     OpenSSL::SSL
     OpenSSL::Crypto
+    simdjson
     Threads::Threads
 )
 target_compile_options(harness_validation PRIVATE
