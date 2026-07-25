@@ -201,6 +201,7 @@ void IoThread::ioThreadLoop() noexcept
     finalReceiveP999Ns_ = receiveToRingHistogram_.p999().nanoseconds;
     finalParseP50Ns_    = jsonParseHistogram_.p50().nanoseconds;
     finalParseP99Ns_    = jsonParseHistogram_.p99().nanoseconds;
+    finalParseP999Ns_   = jsonParseHistogram_.p999().nanoseconds;
 }
 
 // ---------------------------------------------------------------------------

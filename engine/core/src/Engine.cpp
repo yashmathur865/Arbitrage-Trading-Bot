@@ -153,7 +153,7 @@ void Engine::printSummary() const noexcept
         receiveToRingSnapshot_.p999Nanoseconds = ioThread_->finalReceiveP999Ns_;
         parseSnapshot_.p50Nanoseconds          = ioThread_->finalParseP50Ns_;
         parseSnapshot_.p99Nanoseconds          = ioThread_->finalParseP99Ns_;
-        parseSnapshot_.p999Nanoseconds         = ioThread_->finalParseP99Ns_;
+        parseSnapshot_.p999Nanoseconds         = ioThread_->finalParseP999Ns_;
     }
 
     if (hotThread_)

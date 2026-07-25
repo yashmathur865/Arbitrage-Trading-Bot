@@ -129,6 +129,8 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/core/src/IoThread.cpp
     engine/core/src/HotThreadStub.cpp
     engine/core/src/Engine.cpp
+    engine/book/src/OrderBook.cpp
+    engine/book/src/ThreeSymbolBook.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -151,6 +153,7 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/BinanceBookSynchronizerTests.cpp
     engine/validation/src/IoThreadTests.cpp
     engine/validation/src/IngestUnitTests.cpp
+    engine/validation/src/BookUnitTests.cpp
 )
 
 # ---------------------------------------------------------------------------

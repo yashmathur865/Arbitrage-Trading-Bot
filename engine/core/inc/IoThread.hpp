@@ -76,6 +76,7 @@ public:
     int64_t finalReceiveP999Ns_{ 0 };
     int64_t finalParseP50Ns_{ 0 };
     int64_t finalParseP99Ns_{ 0 };
+    int64_t finalParseP999Ns_{ 0 };
 
 private:
     // Non-owning references injected at construction.
