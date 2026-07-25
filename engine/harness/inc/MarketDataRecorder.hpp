@@ -101,8 +101,12 @@ public:
     MarketDataReplayReader(const MarketDataReplayReader&)            = delete;
     MarketDataReplayReader& operator=(const MarketDataReplayReader&) = delete;
 
+    // Returns false if the file could not be opened.
+    // Always check isValid() after construction before calling readNextRecord().
+    [[nodiscard]] bool isValid() const noexcept { return inputFile_ != nullptr; }
+
     // Reads the next record into destinationRecord.
-    // Returns false when all records have been exhausted.
+    // Returns false when all records have been exhausted or the reader is invalid.
     [[nodiscard]] bool readNextRecord(RawMessageRecord& destinationRecord) noexcept;
 
     // Total number of complete records in the file.

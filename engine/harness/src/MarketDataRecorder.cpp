@@ -190,9 +190,10 @@ MarketDataReplayReader::MarketDataReplayReader(std::string_view binaryFilePath)
     if (inputFile_ == nullptr)
     {
         std::fprintf(stderr,
-                     "FATAL MarketDataReplayReader: failed to open file: %s\n",
+                     "MarketDataReplayReader: failed to open file: %s\n",
                      std::string{ binaryFilePath }.c_str());
-        std::abort();
+        totalRecordCount_ = 0u;
+        return;
     }
 
     // Compute total record count from file size.
@@ -220,6 +221,10 @@ MarketDataReplayReader::~MarketDataReplayReader()
 
 bool MarketDataReplayReader::readNextRecord(RawMessageRecord& destinationRecord) noexcept
 {
+    if (inputFile_ == nullptr)
+    {
+        return false;
+    }
     return std::fread(&destinationRecord, sizeof(RawMessageRecord), 1u, inputFile_) == 1u;
 }
 
@@ -238,7 +243,10 @@ uint64_t MarketDataReplayReader::totalRecordCount() const noexcept
 
 void MarketDataReplayReader::rewind() noexcept
 {
-    std::rewind(inputFile_);
+    if (inputFile_ != nullptr)
+    {
+        std::rewind(inputFile_);
+    }
 }
 
 }  // namespace arbitrage::harness

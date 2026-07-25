@@ -133,6 +133,7 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/book/src/ThreeSymbolBook.cpp
     engine/book/src/BookChecksum.cpp
     engine/book/src/CrossRateSnapshot.cpp
+    engine/replay/src/ReplayEngine.cpp
 )
 
 # ---------------------------------------------------------------------------

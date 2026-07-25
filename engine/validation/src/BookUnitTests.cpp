@@ -4,12 +4,18 @@
 #include "book/inc/CrossRateSnapshot.hpp"
 #include "book/inc/OrderBook.hpp"
 #include "book/inc/ThreeSymbolBook.hpp"
+#include "replay/inc/ReplayEngine.hpp"
+#include "harness/inc/RawMessageRecord.hpp"
 
-// BookUnitTests.cpp — GTest suite for Sub-Phases 2.1–2.3.
+// BookUnitTests.cpp — GTest suite for Sub-Phases 2.1–2.6.
 //   2.1 OrderBook, 2.2 ThreeSymbolBook, 2.3 BookChecksum + CrossRateSnapshot
-// Additional sub-phases (HotThread, ReplayEngine) will extend this file.
+//   2.5/2.6 ReplayEngine offline correctness and determinism
+
+#include <cstdio>
+#include <cstring>
 
 using namespace arbitrage::book;
+using namespace arbitrage::replay;
 using namespace arbitrage::exchange;
 
 // ---------------------------------------------------------------------------
@@ -783,5 +789,195 @@ TEST(CrossRateSnapshot, TwoConsecutiveCapturesHaveNonDecreasingTimestamps)
     // cannot happen during a synchronous two-line sequence).
     EXPECT_GE(secondSnapshot.captureTimestampTicks,
               firstSnapshot.captureTimestampTicks);
+}
+
+// ===========================================================================
+// Sub-Phase 2.6 — ReplayEngine
+// ===========================================================================
+
+// ---------------------------------------------------------------------------
+// Helper: build a RawMessageRecord containing a synthetic BTCUSDT depth frame
+// with the given update IDs.
+// ---------------------------------------------------------------------------
+static arbitrage::harness::RawMessageRecord makeBtcUsdtRecord(
+    uint64_t firstUpdateId, uint64_t finalUpdateId) noexcept
+{
+    arbitrage::harness::RawMessageRecord record{};
+    record.receiveTimestampTicks        = 0u;
+    record.wallClockTimestampNanoseconds = 0;
+
+    // Minimal valid combined-stream frame accepted by BinanceDepthParser.
+    char buffer[512];
+    const int written = std::snprintf(buffer, sizeof(buffer),
+        R"({"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","E":1753286400000,"s":"BTCUSDT","U":%llu,"u":%llu,"b":[["50000.00","1.00000"]],"a":[]}})",
+        static_cast<unsigned long long>(firstUpdateId),
+        static_cast<unsigned long long>(finalUpdateId));
+
+    if (written > 0 &&
+        static_cast<std::size_t>(written) <
+            arbitrage::harness::RawMessageRecord::kMaximumRawMessageBytes)
+    {
+        record.messageLengthBytes = static_cast<uint32_t>(written);
+        std::memcpy(record.rawMessageBytes, buffer,
+                    static_cast<std::size_t>(written));
+    }
+    return record;
+}
+
+// Helper: write N records to a temp file; returns the file path.
+// Caller is responsible for removing the file after use.
+static std::string writeTempBinFile(
+    const std::vector<arbitrage::harness::RawMessageRecord>& records,
+    const char* filePath) noexcept
+{
+    std::FILE* file = std::fopen(filePath, "wb");
+    if (file == nullptr)
+        return {};
+
+    for (const auto& record : records)
+    {
+        std::fwrite(&record, sizeof(record), 1u, file);
+    }
+    std::fclose(file);
+    return std::string{ filePath };
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+TEST(ReplayEngine, MissingFileReturnsZeroFrames)
+{
+    ReplayEngine replayEngine;
+    const auto result = replayEngine.replay(
+        "/tmp/arbitrage_replay_nonexistent_xyzzy_test.bin");
+
+    EXPECT_EQ(result.totalFramesReplayed,       0u);
+    EXPECT_EQ(result.totalSynchronizedUpdates,  0u);
+    EXPECT_EQ(result.totalGapsDetected,         0u);
+    EXPECT_EQ(result.finalBtcUsdtChecksum.bidLevelCount, 0u);
+}
+
+TEST(ReplayEngine, FrameCountMatchesRecordsWritten)
+{
+    static constexpr uint64_t kRecordCount = 5u;
+    const char* filePath = "/tmp/arbitrage_replay_frame_count_test.bin";
+
+    std::vector<arbitrage::harness::RawMessageRecord> records;
+    for (uint64_t recordIndex = 0u; recordIndex < kRecordCount; ++recordIndex)
+    {
+        // Sequential update IDs: [1–5], [6–10], [11–15], ...
+        const uint64_t firstId = recordIndex * 5u + 1u;
+        const uint64_t finalId = firstId + 4u;
+        records.push_back(makeBtcUsdtRecord(firstId, finalId));
+    }
+
+    ASSERT_FALSE(writeTempBinFile(records, filePath).empty());
+
+    ReplayEngine replayEngine;
+    const auto result = replayEngine.replay(filePath);
+
+    std::remove(filePath);
+
+    EXPECT_EQ(result.totalFramesReplayed,      kRecordCount);
+    EXPECT_EQ(result.totalSynchronizedUpdates, kRecordCount)
+        << "All consecutive updates must be synchronized";
+    EXPECT_EQ(result.totalGapsDetected, 0u);
+}
+
+TEST(ReplayEngine, TwoReplaysOfSameFileProduceDeterministicChecksums)
+{
+    const char* filePath = "/tmp/arbitrage_replay_determinism_test.bin";
+
+    std::vector<arbitrage::harness::RawMessageRecord> records;
+    // 3 consecutive BTCUSDT frames.
+    records.push_back(makeBtcUsdtRecord(1000u, 1005u));
+    records.push_back(makeBtcUsdtRecord(1006u, 1010u));
+    records.push_back(makeBtcUsdtRecord(1011u, 1015u));
+
+    ASSERT_FALSE(writeTempBinFile(records, filePath).empty());
+
+    ReplayEngine replayEngine;
+    const auto firstResult  = replayEngine.replay(filePath);
+    const auto secondResult = replayEngine.replay(filePath);
+
+    std::remove(filePath);
+
+    EXPECT_EQ(firstResult.totalFramesReplayed,       secondResult.totalFramesReplayed);
+    EXPECT_EQ(firstResult.totalSynchronizedUpdates,  secondResult.totalSynchronizedUpdates);
+    EXPECT_EQ(firstResult.totalGapsDetected,         secondResult.totalGapsDetected);
+    EXPECT_EQ(firstResult.finalBtcUsdtChecksum,      secondResult.finalBtcUsdtChecksum);
+    EXPECT_EQ(firstResult.finalEthUsdtChecksum,      secondResult.finalEthUsdtChecksum);
+    EXPECT_EQ(firstResult.finalEthBtcChecksum,       secondResult.finalEthBtcChecksum);
+}
+
+TEST(ReplayEngine, GapInSequenceIsDetected)
+{
+    const char* filePath = "/tmp/arbitrage_replay_gap_test.bin";
+
+    std::vector<arbitrage::harness::RawMessageRecord> records;
+    records.push_back(makeBtcUsdtRecord(1000u, 1005u));   // sync (first)
+    records.push_back(makeBtcUsdtRecord(1006u, 1010u));   // sync (consecutive)
+    records.push_back(makeBtcUsdtRecord(1020u, 1025u));   // GAP (1020 > 1010+1)
+    records.push_back(makeBtcUsdtRecord(1026u, 1030u));   // sync (first after reset)
+
+    ASSERT_FALSE(writeTempBinFile(records, filePath).empty());
+
+    ReplayEngine replayEngine;
+    const auto result = replayEngine.replay(filePath);
+
+    std::remove(filePath);
+
+    EXPECT_EQ(result.totalFramesReplayed,      4u);
+    EXPECT_EQ(result.totalSynchronizedUpdates, 3u);   // frames 1, 2, 4
+    EXPECT_EQ(result.totalGapsDetected,        1u);   // frame 3
+}
+
+TEST(ReplayEngine, TruncatedFileDoesNotCrash)
+{
+    const char* filePath = "/tmp/arbitrage_replay_truncated_test.bin";
+
+    // Write one complete record followed by a partial record.
+    {
+        std::FILE* file = std::fopen(filePath, "wb");
+        ASSERT_NE(file, nullptr);
+
+        const auto completeRecord = makeBtcUsdtRecord(1u, 5u);
+        std::fwrite(&completeRecord, sizeof(completeRecord), 1u, file);
+
+        // Write only half a record.
+        std::fwrite(&completeRecord,
+                    sizeof(completeRecord) / 2u, 1u, file);
+        std::fclose(file);
+    }
+
+    ReplayEngine replayEngine;
+    // Must not crash; must read only the one complete record.
+    const auto result = replayEngine.replay(filePath);
+
+    std::remove(filePath);
+
+    EXPECT_EQ(result.totalFramesReplayed,      1u);
+    EXPECT_EQ(result.totalSynchronizedUpdates, 1u);
+}
+
+TEST(ReplayEngine, EmptyFileReturnsZeroFrames)
+{
+    const char* filePath = "/tmp/arbitrage_replay_empty_test.bin";
+
+    {
+        std::FILE* file = std::fopen(filePath, "wb");
+        ASSERT_NE(file, nullptr);
+        std::fclose(file);
+    }
+
+    ReplayEngine replayEngine;
+    const auto result = replayEngine.replay(filePath);
+
+    std::remove(filePath);
+
+    EXPECT_EQ(result.totalFramesReplayed,      0u);
+    EXPECT_EQ(result.totalSynchronizedUpdates, 0u);
+    EXPECT_EQ(result.totalGapsDetected,        0u);
 }
 
