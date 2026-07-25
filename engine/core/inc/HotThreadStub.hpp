@@ -48,6 +48,12 @@ public:
     // Valid only after stop() returns.
     [[nodiscard]] uint64_t totalUpdatesProcessed() const noexcept;
 
+    // Final latency values snapshotted at end of hotThreadLoop() before TLS cleanup.
+    // Public so Engine::printSummary() can read them after joining the thread.
+    int64_t finalDeliveryP50Ns_{ 0 };
+    int64_t finalDeliveryP99Ns_{ 0 };
+    int64_t finalDeliveryP999Ns_{ 0 };
+
 private:
     HotRing& hotRing_;
 
@@ -60,6 +66,7 @@ private:
 
     arbitrage::harness::LatencyHistogram ioToHotLatencyHistogram_{ "hot_io_to_hot" };
     alignas(64) uint64_t                 totalUpdatesProcessed_{ 0u };
+
 
     void hotThreadLoop() noexcept;
 };

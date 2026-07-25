@@ -83,6 +83,11 @@ void HotThreadStub::hotThreadLoop() noexcept
             std::this_thread::yield();
         }
     }
+
+    // Capture histogram snapshot BEFORE thread exits and TLS is freed.
+    finalDeliveryP50Ns_  = ioToHotLatencyHistogram_.p50().nanoseconds;
+    finalDeliveryP99Ns_  = ioToHotLatencyHistogram_.p99().nanoseconds;
+    finalDeliveryP999Ns_ = ioToHotLatencyHistogram_.p999().nanoseconds;
 }
 
 // ---------------------------------------------------------------------------

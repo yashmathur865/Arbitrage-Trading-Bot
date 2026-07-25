@@ -45,6 +45,28 @@ public:
     // harness.  Safe to call from a signal handler (sets an atomic flag only).
     void stop() noexcept;
 
+    // -----------------------------------------------------------------------
+    // Metrics — valid only after stop() returns (threads joined, values final).
+    // -----------------------------------------------------------------------
+    [[nodiscard]] uint64_t totalFramesReceived()  const noexcept;
+    [[nodiscard]] uint64_t totalGapsDetected()    const noexcept;
+    [[nodiscard]] uint64_t totalReconnects()      const noexcept;
+    [[nodiscard]] uint64_t totalDroppedFrames()   const noexcept;
+    [[nodiscard]] uint64_t totalUpdatesConsumed() const noexcept;
+
+    // Latency snapshots captured inside stop() while thread TLS is still valid.
+    // Do NOT call the histogram .p50() etc. directly after stop() — the recording
+    // thread's TLS is freed when it exits and the pointers inside the histogram
+    // become dangling.
+    struct LatencySnapshot {
+        int64_t p50Nanoseconds  = 0;
+        int64_t p99Nanoseconds  = 0;
+        int64_t p999Nanoseconds = 0;
+    };
+    [[nodiscard]] LatencySnapshot receiveToRingSnapshot() const noexcept;
+    [[nodiscard]] LatencySnapshot parseSnapshot()          const noexcept;
+    [[nodiscard]] LatencySnapshot ioToHotSnapshot()        const noexcept;
+
 private:
     EngineConfig config_;
 
@@ -55,6 +77,13 @@ private:
 
     std::atomic<bool> stopRequested_{ false };
     bool              started_{ false };
+
+    // Latency snapshots filled by printSummary() while thread TLS is valid.
+    // mutable: printSummary() is const (it only reads engine state) but must
+    // write these for IngestValidation to read them safely after stop().
+    mutable LatencySnapshot   receiveToRingSnapshot_;
+    mutable LatencySnapshot   parseSnapshot_;
+    mutable LatencySnapshot   ioToHotSnapshot_;
 
     void printSummary() const noexcept;
 };

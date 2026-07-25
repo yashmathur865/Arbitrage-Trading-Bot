@@ -193,6 +193,14 @@ void IoThread::ioThreadLoop() noexcept
             reconnectDelayMs = std::min(reconnectDelayMs * 2u, kMaxReconnectDelayMs);
         }
     }
+
+    // Capture histogram snapshots BEFORE the thread exits and TLS is freed.
+    // After join(), TLS is destroyed and p50()/p99() would return 0 (freed memory).
+    finalReceiveP50Ns_  = receiveToRingHistogram_.p50().nanoseconds;
+    finalReceiveP99Ns_  = receiveToRingHistogram_.p99().nanoseconds;
+    finalReceiveP999Ns_ = receiveToRingHistogram_.p999().nanoseconds;
+    finalParseP50Ns_    = jsonParseHistogram_.p50().nanoseconds;
+    finalParseP99Ns_    = jsonParseHistogram_.p99().nanoseconds;
 }
 
 // ---------------------------------------------------------------------------

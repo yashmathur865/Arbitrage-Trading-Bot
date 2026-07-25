@@ -244,3 +244,30 @@ if(isIpoSupported)
     set_property(TARGET harness_validation
                  PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 endif()
+
+# ---------------------------------------------------------------------------
+# Target: ingest_validation  (standalone Phase 1 live ingest validation)
+#
+# Runs the full Engine pipeline against real Binance data for 60 seconds and
+# verifies every Phase 1 acceptance criterion.  Uses the same production-grade
+# compiler flags as harness_validation.
+# ---------------------------------------------------------------------------
+add_executable(ingest_validation
+    engine/validation/src/IngestValidation.cpp
+    ${ARBITRAGE_ENGINE_SOURCES}
+)
+target_link_libraries(ingest_validation PRIVATE
+    arbitrage_engine_options
+    OpenSSL::SSL
+    OpenSSL::Crypto
+    simdjson
+    Threads::Threads
+)
+target_compile_options(ingest_validation PRIVATE
+    $<$<CONFIG:Release>:-O3 -march=native -DNDEBUG>
+    $<$<CONFIG:Debug>:-g -O0>
+)
+if(isIpoSupported)
+    set_property(TARGET ingest_validation
+                 PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+endif()

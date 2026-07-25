@@ -69,6 +69,14 @@ public:
     // Updates successfully parsed but dropped because the hot ring was full.
     [[nodiscard]] uint64_t totalDroppedFrames()   const noexcept;
 
+    // Final latency values snapshotted at end of ioThreadLoop() before TLS cleanup.
+    // Public so Engine::printSummary() can read them after joining the thread.
+    int64_t finalReceiveP50Ns_{ 0 };
+    int64_t finalReceiveP99Ns_{ 0 };
+    int64_t finalReceiveP999Ns_{ 0 };
+    int64_t finalParseP50Ns_{ 0 };
+    int64_t finalParseP99Ns_{ 0 };
+
 private:
     // Non-owning references injected at construction.
     HotRing&                                hotRing_;

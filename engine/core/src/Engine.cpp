@@ -147,6 +147,13 @@ void Engine::printSummary() const noexcept
                     static_cast<unsigned long long>(ioThread_->totalReconnects()));
         std::printf("  Ring drops:       %llu\n",
                     static_cast<unsigned long long>(ioThread_->totalDroppedFrames()));
+
+        receiveToRingSnapshot_.p50Nanoseconds  = ioThread_->finalReceiveP50Ns_;
+        receiveToRingSnapshot_.p99Nanoseconds  = ioThread_->finalReceiveP99Ns_;
+        receiveToRingSnapshot_.p999Nanoseconds = ioThread_->finalReceiveP999Ns_;
+        parseSnapshot_.p50Nanoseconds          = ioThread_->finalParseP50Ns_;
+        parseSnapshot_.p99Nanoseconds          = ioThread_->finalParseP99Ns_;
+        parseSnapshot_.p999Nanoseconds         = ioThread_->finalParseP99Ns_;
     }
 
     if (hotThread_)
@@ -154,17 +161,31 @@ void Engine::printSummary() const noexcept
         std::printf("  Updates consumed: %llu\n",
                     static_cast<unsigned long long>(hotThread_->totalUpdatesProcessed()));
 
-        const auto& latencyHistogram = hotThread_->ioToHotLatencyHistogram();
-        std::printf("  I/O→hot latency:\n");
-        std::printf("    p50:   %6lld ns\n",
-                    static_cast<long long>(latencyHistogram.p50().nanoseconds));
-        std::printf("    p99:   %6lld ns\n",
-                    static_cast<long long>(latencyHistogram.p99().nanoseconds));
-        std::printf("    p99.9: %6lld ns\n",
-                    static_cast<long long>(latencyHistogram.p999().nanoseconds));
+        ioToHotSnapshot_.p50Nanoseconds  = hotThread_->finalDeliveryP50Ns_;
+        ioToHotSnapshot_.p99Nanoseconds  = hotThread_->finalDeliveryP99Ns_;
+        ioToHotSnapshot_.p999Nanoseconds = hotThread_->finalDeliveryP999Ns_;
+
+        std::printf("  I/O->hot latency:\n");
+        std::printf("    p50:   %6lld ns\n",  static_cast<long long>(ioToHotSnapshot_.p50Nanoseconds));
+        std::printf("    p99:   %6lld ns\n",  static_cast<long long>(ioToHotSnapshot_.p99Nanoseconds));
+        std::printf("    p99.9: %6lld ns\n",  static_cast<long long>(ioToHotSnapshot_.p999Nanoseconds));
     }
 
     std::puts("==========================");
 }
+
+// ---------------------------------------------------------------------------
+// Metrics accessors — valid only after stop() (threads joined)
+// ---------------------------------------------------------------------------
+
+uint64_t Engine::totalFramesReceived()  const noexcept { return ioThread_  ? ioThread_->totalFramesReceived()    : 0u; }
+uint64_t Engine::totalGapsDetected()    const noexcept { return ioThread_  ? ioThread_->totalGapsDetected()      : 0u; }
+uint64_t Engine::totalReconnects()      const noexcept { return ioThread_  ? ioThread_->totalReconnects()        : 0u; }
+uint64_t Engine::totalDroppedFrames()   const noexcept { return ioThread_  ? ioThread_->totalDroppedFrames()     : 0u; }
+uint64_t Engine::totalUpdatesConsumed() const noexcept { return hotThread_ ? hotThread_->totalUpdatesProcessed() : 0u; }
+
+Engine::LatencySnapshot Engine::receiveToRingSnapshot() const noexcept { return receiveToRingSnapshot_; }
+Engine::LatencySnapshot Engine::parseSnapshot()          const noexcept { return parseSnapshot_;         }
+Engine::LatencySnapshot Engine::ioToHotSnapshot()        const noexcept { return ioToHotSnapshot_;       }
 
 }  // namespace arbitrage::core
