@@ -125,6 +125,8 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/network/src/WebSocketClient.cpp
     engine/network/src/HttpRestClient.cpp
     engine/exchange/src/BinanceDepthParser.cpp
+    engine/exchange/src/BinanceBookSynchronizer.cpp
+    engine/core/src/IoThread.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -144,6 +146,8 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/WebSocketClientTests.cpp
     engine/validation/src/HttpRestClientTests.cpp
     engine/validation/src/BinanceDepthParserTests.cpp
+    engine/validation/src/BinanceBookSynchronizerTests.cpp
+    engine/validation/src/IoThreadTests.cpp
 )
 
 # ---------------------------------------------------------------------------
