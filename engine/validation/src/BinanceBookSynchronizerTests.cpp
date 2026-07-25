@@ -146,14 +146,14 @@ TEST(BinanceBookSynchronizer, StaleSnapshotRetrySucceeds)
     synchronizer.onConnected();
 
     auto buffered1 = makeUpdate(100u, 200u);
-    synchronizer.onUpdate(buffered1);  // buffered while in Buffering
+    static_cast<void>(synchronizer.onUpdate(buffered1));  // buffered while in Buffering
 
     synchronizer.onSnapshot(50u);
     ASSERT_EQ(synchronizer.syncState(), SyncState::SnapshotStale);
 
     // Another update arrives while we are in SnapshotStale (still buffered).
     auto buffered2 = makeUpdate(201u, 300u);
-    synchronizer.onUpdate(buffered2);
+    static_cast<void>(synchronizer.onUpdate(buffered2));
 
     // Re-fetch REST with a newer snapshot (covers update 1, splices update 2).
     synchronizer.onSnapshot(200u);
@@ -206,9 +206,9 @@ TEST(BinanceBookSynchronizer, GapCountPersistsAcrossReconnects)
     synchronizer.onConnected();
     synchronizer.onSnapshot(0u);
     auto update2a = makeUpdate(1u, 5u);
-    synchronizer.onUpdate(update2a);
+    static_cast<void>(synchronizer.onUpdate(update2a));
     auto update2b = makeUpdate(20u, 25u);  // another gap
-    synchronizer.onUpdate(update2b);
+    static_cast<void>(synchronizer.onUpdate(update2b));
     EXPECT_EQ(synchronizer.gapCount(), 2u);
 }
 
@@ -254,7 +254,7 @@ TEST(BinanceBookSynchronizer, BufferOverflowTransitionsToSnapshotStale)
     for (uint64_t updateIndex = 0u; updateIndex < 64u; ++updateIndex)
     {
         auto update = makeUpdate(updateIndex * 10u + 1u, updateIndex * 10u + 10u);
-        synchronizer.onUpdate(update);
+        static_cast<void>(synchronizer.onUpdate(update));
     }
     EXPECT_EQ(synchronizer.syncState(), SyncState::Buffering)
         << "Buffer exactly full — still Buffering";

@@ -1,0 +1,170 @@
+#include "core/inc/Engine.hpp"
+#include "harness/Harness.hpp"
+#include "platform/inc/ThreadControl.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <csignal>
+#include <thread>
+
+namespace arbitrage::core {
+
+using namespace arbitrage::harness;
+using namespace arbitrage::platform;
+
+// ---------------------------------------------------------------------------
+// Signal handling — one global flag set by SIGINT / SIGTERM.
+// Only an atomic store is performed in the handler; all clean-up happens in
+// the main thread after the blocking loop detects the flag.
+// ---------------------------------------------------------------------------
+
+static std::atomic<bool> sStopSignalReceived{ false };
+
+static void handleStopSignal(int signalNumber) noexcept
+{
+    static_cast<void>(signalNumber);
+    sStopSignalReceived.store(true, std::memory_order_relaxed);
+}
+
+// ---------------------------------------------------------------------------
+// Construction / destruction
+// ---------------------------------------------------------------------------
+
+Engine::Engine(const EngineConfig& config)
+    : config_{ config }
+{}
+
+Engine::~Engine()
+{
+    stop();
+}
+
+// ---------------------------------------------------------------------------
+// start
+// ---------------------------------------------------------------------------
+
+void Engine::start()
+{
+    // Reset the global stop flag in case this Engine instance follows a
+    // previous one in the same process (e.g., sequential test runs).
+    sStopSignalReceived.store(false, std::memory_order_relaxed);
+
+    // -----------------------------------------------------------------------
+    // 1. Initialise the Phase 0 harness (logger + recorder + clock).
+    // -----------------------------------------------------------------------
+    initializeHarness(config_.logOutputPath, config_.recordingOutputDirectory);
+
+    AsyncLogger&        logger   = getGlobalLogger();
+    MarketDataRecorder& recorder = getGlobalRecorder();
+
+    // -----------------------------------------------------------------------
+    // 2. Pin the main (owner) thread to core 0 for administrative work.
+    // -----------------------------------------------------------------------
+    static_cast<void>(pinCurrentThreadToCore(0));
+    static_cast<void>(setCurrentThreadName("arbitrage/main"));
+
+    logger.logInfo("Engine: starting");
+
+    // -----------------------------------------------------------------------
+    // 3. Create the SPSC ring that bridges I/O thread → hot thread.
+    //    Heap-allocated: SpscRing<DepthUpdate, 4096> ≈ 2.7 MB.
+    // -----------------------------------------------------------------------
+    hotRing_ = std::make_unique<IoThread::HotRing>();
+
+    // -----------------------------------------------------------------------
+    // 4. Start the hot-thread stub on its dedicated core.
+    // -----------------------------------------------------------------------
+    hotThread_ = std::make_unique<HotThreadStub>(*hotRing_);
+    hotThread_->start(config_.hotThreadCoreIndex);
+    logger.logInfo("Engine: hot thread started");
+
+    // -----------------------------------------------------------------------
+    // 5. Start the I/O thread on its dedicated core.
+    // -----------------------------------------------------------------------
+    ioThread_ = std::make_unique<IoThread>(*hotRing_, recorder, logger);
+    ioThread_->start(config_.ioThreadCoreIndex);
+    logger.logInfo("Engine: I/O thread started");
+
+    started_ = true;
+
+    // -----------------------------------------------------------------------
+    // 6. Install signal handlers and block until stop is requested.
+    // -----------------------------------------------------------------------
+    std::signal(SIGINT,  handleStopSignal);
+    std::signal(SIGTERM, handleStopSignal);
+
+    logger.logInfo("Engine: running — send SIGINT or SIGTERM to stop");
+
+    while (!sStopSignalReceived.load(std::memory_order_relaxed) &&
+           !stopRequested_.load(std::memory_order_relaxed))
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+
+    stop();
+}
+
+// ---------------------------------------------------------------------------
+// stop
+// ---------------------------------------------------------------------------
+
+void Engine::stop() noexcept
+{
+    if (stopRequested_.exchange(true, std::memory_order_acq_rel))
+        return;  // already stopping
+
+    if (!started_)
+        return;
+
+    // Stop I/O first — no more updates produced after this returns.
+    if (ioThread_)
+        ioThread_->stop();
+
+    // Stop hot thread — ring is now drained.
+    if (hotThread_)
+        hotThread_->stop();
+
+    printSummary();
+
+    shutdownHarness();
+}
+
+// ---------------------------------------------------------------------------
+// printSummary
+// ---------------------------------------------------------------------------
+
+void Engine::printSummary() const noexcept
+{
+    std::puts("\n===== Engine Summary =====");
+
+    if (ioThread_)
+    {
+        std::printf("  Frames received:  %llu\n",
+                    static_cast<unsigned long long>(ioThread_->totalFramesReceived()));
+        std::printf("  Gaps detected:    %llu\n",
+                    static_cast<unsigned long long>(ioThread_->totalGapsDetected()));
+        std::printf("  Reconnects:       %llu\n",
+                    static_cast<unsigned long long>(ioThread_->totalReconnects()));
+        std::printf("  Ring drops:       %llu\n",
+                    static_cast<unsigned long long>(ioThread_->totalDroppedFrames()));
+    }
+
+    if (hotThread_)
+    {
+        std::printf("  Updates consumed: %llu\n",
+                    static_cast<unsigned long long>(hotThread_->totalUpdatesProcessed()));
+
+        const auto& latencyHistogram = hotThread_->ioToHotLatencyHistogram();
+        std::printf("  I/O→hot latency:\n");
+        std::printf("    p50:   %6lld ns\n",
+                    static_cast<long long>(latencyHistogram.p50().nanoseconds));
+        std::printf("    p99:   %6lld ns\n",
+                    static_cast<long long>(latencyHistogram.p99().nanoseconds));
+        std::printf("    p99.9: %6lld ns\n",
+                    static_cast<long long>(latencyHistogram.p999().nanoseconds));
+    }
+
+    std::puts("==========================");
+}
+
+}  // namespace arbitrage::core

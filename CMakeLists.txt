@@ -127,6 +127,8 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/exchange/src/BinanceDepthParser.cpp
     engine/exchange/src/BinanceBookSynchronizer.cpp
     engine/core/src/IoThread.cpp
+    engine/core/src/HotThreadStub.cpp
+    engine/core/src/Engine.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -148,6 +150,7 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/BinanceDepthParserTests.cpp
     engine/validation/src/BinanceBookSynchronizerTests.cpp
     engine/validation/src/IoThreadTests.cpp
+    engine/validation/src/IngestUnitTests.cpp
 )
 
 # ---------------------------------------------------------------------------
