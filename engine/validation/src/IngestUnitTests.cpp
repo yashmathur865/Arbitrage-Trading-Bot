@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
 #include "core/inc/Engine.hpp"
-#include "core/inc/HotThreadStub.hpp"
+#include "core/inc/HotThread.hpp"
 #include "exchange/inc/BinanceDepthParser.hpp"
 #include "exchange/inc/BinanceBookSynchronizer.hpp"
 #include "exchange/inc/BinanceTypes.hpp"
@@ -119,14 +119,14 @@ TEST_F(IngestIntegrationTest, ThreeSuccessiveUpdatesArrivingInOrder)
 // Parse → ring push → HotThreadStub pop (offline)
 // ---------------------------------------------------------------------------
 
-TEST_F(IngestIntegrationTest, HotThreadStubPopsUpdatesFromRing)
+TEST_F(IngestIntegrationTest, HotThreadPopsUpdatesFromRing)
 {
-    // Push synthetic DepthUpdates to the ring and verify HotThreadStub drains them.
+    // Push synthetic DepthUpdates to the ring and verify HotThread drains them.
     // This exercises the full producer→ring→consumer path offline.
 
-    auto hotRing = std::make_unique<HotThreadStub::HotRing>();
-    auto stub    = std::make_unique<HotThreadStub>(*hotRing);
-    stub->start(0);
+    auto hotRing  = std::make_unique<HotThread::HotRing>();
+    auto hotThread = std::make_unique<HotThread>(*hotRing);
+    hotThread->start(0);
 
     constexpr uint64_t kUpdateCount = 100u;
     for (uint64_t updateIndex = 0u; updateIndex < kUpdateCount; ++updateIndex)
@@ -144,29 +144,31 @@ TEST_F(IngestIntegrationTest, HotThreadStubPopsUpdatesFromRing)
             std::this_thread::yield();
     }
 
-    // Allow the stub to drain — it yields when empty, so give it time.
+    // Allow the thread to drain.
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::milliseconds(500);
-    while (stub->totalUpdatesProcessed() < kUpdateCount &&
+    while (hotThread->totalUpdatesApplied() < kUpdateCount &&
            std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
 
-    stub->stop();
+    hotThread->stop();
 
-    EXPECT_EQ(stub->totalUpdatesProcessed(), kUpdateCount)
-        << "HotThreadStub must consume all " << kUpdateCount << " updates";
+    EXPECT_EQ(hotThread->totalUpdatesApplied(), kUpdateCount)
+        << "HotThread must consume all " << kUpdateCount << " updates";
+    EXPECT_EQ(hotThread->totalSynchronizedUpdatesApplied(), kUpdateCount)
+        << "All updates had isSynchronized == 1";
 }
 
-TEST_F(IngestIntegrationTest, HotThreadStubStartAndStopDoNotCrash)
+TEST_F(IngestIntegrationTest, HotThreadStartAndStopDoNotCrash)
 {
-    auto hotRing = std::make_unique<HotThreadStub::HotRing>();
-    auto stub    = std::make_unique<HotThreadStub>(*hotRing);
-    stub->start(0);
+    auto hotRing  = std::make_unique<HotThread::HotRing>();
+    auto hotThread = std::make_unique<HotThread>(*hotRing);
+    hotThread->start(0);
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    stub->stop();
+    hotThread->stop();
 
-    EXPECT_EQ(stub->totalUpdatesProcessed(), 0u)
-        << "No updates pushed — processed count must be 0";
+    EXPECT_EQ(hotThread->totalUpdatesApplied(), 0u)
+        << "No updates pushed — applied count must be 0";
 }
 
 // ---------------------------------------------------------------------------

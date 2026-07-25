@@ -127,7 +127,7 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/exchange/src/BinanceDepthParser.cpp
     engine/exchange/src/BinanceBookSynchronizer.cpp
     engine/core/src/IoThread.cpp
-    engine/core/src/HotThreadStub.cpp
+    engine/core/src/HotThread.cpp
     engine/core/src/Engine.cpp
     engine/book/src/OrderBook.cpp
     engine/book/src/ThreeSymbolBook.cpp

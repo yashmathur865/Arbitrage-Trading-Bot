@@ -1,17 +1,17 @@
 #pragma once
 
-// Engine.hpp — top-level composition root for the Phase 1 ingest engine.
+// Engine.hpp — top-level composition root for the Phase 2 book engine.
 //
 // Wiring:
 //   initializeHarness()  ← global logger + recorder (Phase 0 facade)
 //   HotRing              ← SpscRing<DepthUpdate, 4096> (bridge between threads)
-//   HotThreadStub        ← pinned consumer (core hotThreadCoreIndex)
+//   HotThread            ← pinned book consumer (core hotThreadCoreIndex)
 //   IoThread             ← pinned producer (core ioThreadCoreIndex)
 //
 // start() blocks until SIGINT / SIGTERM / stop() is called.
 // stop() drains both threads in the correct order and shuts down the harness.
 
-#include "core/inc/HotThreadStub.hpp"
+#include "core/inc/HotThread.hpp"
 #include "core/inc/IoThread.hpp"
 
 #include <memory>
@@ -48,11 +48,12 @@ public:
     // -----------------------------------------------------------------------
     // Metrics — valid only after stop() returns (threads joined, values final).
     // -----------------------------------------------------------------------
-    [[nodiscard]] uint64_t totalFramesReceived()  const noexcept;
-    [[nodiscard]] uint64_t totalGapsDetected()    const noexcept;
-    [[nodiscard]] uint64_t totalReconnects()      const noexcept;
-    [[nodiscard]] uint64_t totalDroppedFrames()   const noexcept;
-    [[nodiscard]] uint64_t totalUpdatesConsumed() const noexcept;
+    [[nodiscard]] uint64_t totalFramesReceived()               const noexcept;
+    [[nodiscard]] uint64_t totalGapsDetected()                  const noexcept;
+    [[nodiscard]] uint64_t totalReconnects()                    const noexcept;
+    [[nodiscard]] uint64_t totalDroppedFrames()                 const noexcept;
+    [[nodiscard]] uint64_t totalUpdatesConsumed()               const noexcept;
+    [[nodiscard]] uint64_t totalSynchronizedUpdatesApplied()    const noexcept;
 
     // Latency snapshots captured inside stop() while thread TLS is still valid.
     // Do NOT call the histogram .p50() etc. directly after stop() — the recording
@@ -63,16 +64,22 @@ public:
         int64_t p99Nanoseconds  = 0;
         int64_t p999Nanoseconds = 0;
     };
-    [[nodiscard]] LatencySnapshot receiveToRingSnapshot() const noexcept;
-    [[nodiscard]] LatencySnapshot parseSnapshot()          const noexcept;
-    [[nodiscard]] LatencySnapshot ioToHotSnapshot()        const noexcept;
+    [[nodiscard]] LatencySnapshot receiveToRingSnapshot()  const noexcept;
+    [[nodiscard]] LatencySnapshot parseSnapshot()           const noexcept;
+    [[nodiscard]] LatencySnapshot ioToHotSnapshot()         const noexcept;
+    [[nodiscard]] LatencySnapshot ringToBookSnapshot()      const noexcept;
+    [[nodiscard]] LatencySnapshot bookApplySnapshot()       const noexcept;
+
+    // Most recent top-of-book across all three symbols.
+    // Valid only after stop() returns.
+    [[nodiscard]] arbitrage::book::CrossRateSnapshot latestCrossRateSnapshot() const noexcept;
 
 private:
     EngineConfig config_;
 
     // Heap-allocated: contains large embedded ring buffers.
     std::unique_ptr<IoThread::HotRing> hotRing_;
-    std::unique_ptr<HotThreadStub>     hotThread_;
+    std::unique_ptr<HotThread>         hotThread_;
     std::unique_ptr<IoThread>          ioThread_;
 
     std::atomic<bool> stopRequested_{ false };
@@ -84,6 +91,8 @@ private:
     mutable LatencySnapshot   receiveToRingSnapshot_;
     mutable LatencySnapshot   parseSnapshot_;
     mutable LatencySnapshot   ioToHotSnapshot_;
+    mutable LatencySnapshot   ringToBookSnapshot_;
+    mutable LatencySnapshot   bookApplySnapshot_;
 
     void printSummary() const noexcept;
 };
