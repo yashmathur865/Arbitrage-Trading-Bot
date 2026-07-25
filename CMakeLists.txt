@@ -131,6 +131,8 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/core/src/Engine.cpp
     engine/book/src/OrderBook.cpp
     engine/book/src/ThreeSymbolBook.cpp
+    engine/book/src/BookChecksum.cpp
+    engine/book/src/CrossRateSnapshot.cpp
 )
 
 # ---------------------------------------------------------------------------

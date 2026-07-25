@@ -1,12 +1,13 @@
 #include <gtest/gtest.h>
 
+#include "book/inc/BookChecksum.hpp"
+#include "book/inc/CrossRateSnapshot.hpp"
 #include "book/inc/OrderBook.hpp"
 #include "book/inc/ThreeSymbolBook.hpp"
 
-// BookUnitTests.cpp — GTest suite for Sub-Phases 2.1 (OrderBook) and 2.2 (ThreeSymbolBook).
-//
-// Additional book sub-phases (BookChecksum, CrossRateSnapshot, HotThread, ReplayEngine)
-// will add further test cases to this file.
+// BookUnitTests.cpp — GTest suite for Sub-Phases 2.1–2.3.
+//   2.1 OrderBook, 2.2 ThreeSymbolBook, 2.3 BookChecksum + CrossRateSnapshot
+// Additional sub-phases (HotThread, ReplayEngine) will extend this file.
 
 using namespace arbitrage::book;
 using namespace arbitrage::exchange;
@@ -573,3 +574,214 @@ TEST(ThreeSymbolBook, BookForSymbol_ConstAndMutableAccessReturnSameState)
     EXPECT_EQ(tripleBook.bookForSymbol(SymbolId::EthUsdt).bidLevelCount(),
               constTripleBook.bookForSymbol(SymbolId::EthUsdt).bidLevelCount());
 }
+
+// ===========================================================================
+// Sub-Phase 2.3 — BookChecksum
+// ===========================================================================
+
+TEST(BookChecksum, EmptyBookProducesZeroChecksum)
+{
+    OrderBook book{ SymbolId::BtcUsdt };
+    const BookChecksum checksum = computeChecksum(book);
+
+    EXPECT_EQ(checksum.bidWeightedSum, 0);
+    EXPECT_EQ(checksum.askWeightedSum, 0);
+    EXPECT_EQ(checksum.bidLevelCount,  0u);
+    EXPECT_EQ(checksum.askLevelCount,  0u);
+}
+
+TEST(BookChecksum, KnownBidWeightedSum)
+{
+    // bid at price 100, qty 50  → contribution = 100 × 50 = 5,000
+    // bid at price 200, qty 30  → contribution = 200 × 30 = 6,000
+    // expected bidWeightedSum = 11,000
+    OrderBook book{ SymbolId::BtcUsdt };
+    book.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 100LL, 50LL));
+    book.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 200LL, 30LL));
+
+    const BookChecksum checksum = computeChecksum(book);
+
+    EXPECT_EQ(checksum.bidWeightedSum, 11'000LL);
+    EXPECT_EQ(checksum.askWeightedSum, 0LL);
+    EXPECT_EQ(checksum.bidLevelCount,  2u);
+    EXPECT_EQ(checksum.askLevelCount,  0u);
+}
+
+TEST(BookChecksum, KnownAskWeightedSum)
+{
+    // ask at price 500, qty 10  → 500 × 10 = 5,000
+    // ask at price 300, qty 20  → 300 × 20 = 6,000
+    // expected askWeightedSum = 11,000
+    OrderBook book{ SymbolId::EthUsdt };
+    book.applyDepthUpdate(makeAskDelta(SymbolId::EthUsdt, 500LL, 10LL));
+    book.applyDepthUpdate(makeAskDelta(SymbolId::EthUsdt, 300LL, 20LL));
+
+    const BookChecksum checksum = computeChecksum(book);
+
+    EXPECT_EQ(checksum.askWeightedSum, 11'000LL);
+    EXPECT_EQ(checksum.bidWeightedSum, 0LL);
+    EXPECT_EQ(checksum.askLevelCount,  2u);
+    EXPECT_EQ(checksum.bidLevelCount,  0u);
+}
+
+TEST(BookChecksum, ChecksumChangesAfterQuantityUpdate)
+{
+    // Start with bid at price 1000, qty 5  → weighted = 5,000
+    // Update qty to 10 → weighted should become 10,000
+    OrderBook book{ SymbolId::BtcUsdt };
+    book.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 1000LL, 5LL));
+    const BookChecksum before = computeChecksum(book);
+
+    book.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 1000LL, 10LL));
+    const BookChecksum after = computeChecksum(book);
+
+    EXPECT_EQ(before.bidWeightedSum, 5'000LL);
+    EXPECT_EQ(after.bidWeightedSum,  10'000LL);
+    EXPECT_NE(before, after);
+    // Level count unchanged — it was an in-place update.
+    EXPECT_EQ(before.bidLevelCount, after.bidLevelCount);
+}
+
+TEST(BookChecksum, ChecksumChangesAfterDeletion)
+{
+    OrderBook book{ SymbolId::BtcUsdt };
+    book.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 100LL, 5LL));
+    book.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 200LL, 3LL));
+    const BookChecksum before = computeChecksum(book);  // 100×5 + 200×3 = 1100
+
+    // Delete the 100-price level.
+    book.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 100LL, 0LL));
+    const BookChecksum after = computeChecksum(book);   // 200×3 = 600
+
+    EXPECT_EQ(before.bidWeightedSum, 1'100LL);
+    EXPECT_EQ(after.bidWeightedSum,  600LL);
+    EXPECT_EQ(before.bidLevelCount, 2u);
+    EXPECT_EQ(after.bidLevelCount,  1u);
+}
+
+TEST(BookChecksum, EqualityOperator_SameContentsAreEqual)
+{
+    // Two independently built books with identical levels must produce equal checksums.
+    OrderBook bookOne{ SymbolId::BtcUsdt };
+    bookOne.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 300LL, 10LL));
+    bookOne.applyDepthUpdate(makeAskDelta(SymbolId::BtcUsdt, 400LL, 5LL));
+
+    OrderBook bookTwo{ SymbolId::BtcUsdt };
+    bookTwo.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 300LL, 10LL));
+    bookTwo.applyDepthUpdate(makeAskDelta(SymbolId::BtcUsdt, 400LL, 5LL));
+
+    EXPECT_EQ(computeChecksum(bookOne), computeChecksum(bookTwo));
+}
+
+TEST(BookChecksum, EqualityOperator_DifferentContentsAreNotEqual)
+{
+    OrderBook bookOne{ SymbolId::BtcUsdt };
+    bookOne.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 300LL, 10LL));
+
+    OrderBook bookTwo{ SymbolId::BtcUsdt };
+    bookTwo.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 300LL, 11LL));  // different qty
+
+    EXPECT_NE(computeChecksum(bookOne), computeChecksum(bookTwo));
+}
+
+// ===========================================================================
+// Sub-Phase 2.3 — CrossRateSnapshot
+// ===========================================================================
+
+TEST(CrossRateSnapshot, AllSymbolsSynchronized_FalseOnEmptyBooks)
+{
+    ThreeSymbolBook tripleBook;
+    const CrossRateSnapshot snapshot = captureFromBook(tripleBook);
+    EXPECT_FALSE(snapshot.allSymbolsSynchronized);
+}
+
+TEST(CrossRateSnapshot, AllSymbolsSynchronized_FalseWhenOneSymbolMissing)
+{
+    ThreeSymbolBook tripleBook;
+    // Only populate BtcUsdt and EthUsdt — EthBtc has no levels.
+    tripleBook.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 6'000'000LL, 10LL));
+    tripleBook.applyDepthUpdate(makeAskDelta(SymbolId::BtcUsdt, 6'010'000LL, 10LL));
+    tripleBook.applyDepthUpdate(makeBidDelta(SymbolId::EthUsdt, 400'000LL, 20LL));
+    tripleBook.applyDepthUpdate(makeAskDelta(SymbolId::EthUsdt, 401'000LL, 20LL));
+
+    EXPECT_FALSE(captureFromBook(tripleBook).allSymbolsSynchronized);
+}
+
+TEST(CrossRateSnapshot, AllSymbolsSynchronized_FalseWhenOneSideEmpty)
+{
+    ThreeSymbolBook tripleBook;
+    // All three symbols have a bid, but EthBtc has no ask.
+    tripleBook.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 6'000'000LL, 10LL));
+    tripleBook.applyDepthUpdate(makeAskDelta(SymbolId::BtcUsdt, 6'010'000LL, 10LL));
+    tripleBook.applyDepthUpdate(makeBidDelta(SymbolId::EthUsdt, 400'000LL,   20LL));
+    tripleBook.applyDepthUpdate(makeAskDelta(SymbolId::EthUsdt, 401'000LL,   20LL));
+    tripleBook.applyDepthUpdate(makeBidDelta(SymbolId::EthBtc,   66'000LL,    5LL));
+    // No ask for EthBtc → still false.
+
+    EXPECT_FALSE(captureFromBook(tripleBook).allSymbolsSynchronized);
+}
+
+TEST(CrossRateSnapshot, AllSymbolsSynchronized_TrueWhenAllBooksHaveBothSides)
+{
+    ThreeSymbolBook tripleBook;
+    tripleBook.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 6'000'000LL, 10LL));
+    tripleBook.applyDepthUpdate(makeAskDelta(SymbolId::BtcUsdt, 6'010'000LL, 10LL));
+    tripleBook.applyDepthUpdate(makeBidDelta(SymbolId::EthUsdt, 400'000LL,   20LL));
+    tripleBook.applyDepthUpdate(makeAskDelta(SymbolId::EthUsdt, 401'000LL,   20LL));
+    tripleBook.applyDepthUpdate(makeBidDelta(SymbolId::EthBtc,   66'000LL,    5LL));
+    tripleBook.applyDepthUpdate(makeAskDelta(SymbolId::EthBtc,   66'100LL,    5LL));
+
+    EXPECT_TRUE(captureFromBook(tripleBook).allSymbolsSynchronized);
+}
+
+TEST(CrossRateSnapshot, CapturePopulatesAllPriceFields)
+{
+    ThreeSymbolBook tripleBook;
+    tripleBook.applyDepthUpdate(makeBidDelta(SymbolId::BtcUsdt, 6'000'000LL, 10LL));
+    tripleBook.applyDepthUpdate(makeAskDelta(SymbolId::BtcUsdt, 6'010'000LL, 11LL));
+    tripleBook.applyDepthUpdate(makeBidDelta(SymbolId::EthUsdt, 400'000LL,   20LL));
+    tripleBook.applyDepthUpdate(makeAskDelta(SymbolId::EthUsdt, 401'000LL,   21LL));
+    tripleBook.applyDepthUpdate(makeBidDelta(SymbolId::EthBtc,   66'000LL,    5LL));
+    tripleBook.applyDepthUpdate(makeAskDelta(SymbolId::EthBtc,   66'100LL,    6LL));
+
+    const CrossRateSnapshot snapshot = captureFromBook(tripleBook);
+
+    // Price fields must match the book's bestBid/bestAskPriceTicks.
+    EXPECT_EQ(snapshot.btcUsdtBestBidPriceTicks,   6'000'000LL);
+    EXPECT_EQ(snapshot.btcUsdtBestAskPriceTicks,   6'010'000LL);
+    EXPECT_EQ(snapshot.btcUsdtBestBidQuantityLots, 10LL);
+    EXPECT_EQ(snapshot.btcUsdtBestAskQuantityLots, 11LL);
+
+    EXPECT_EQ(snapshot.ethUsdtBestBidPriceTicks,   400'000LL);
+    EXPECT_EQ(snapshot.ethUsdtBestAskPriceTicks,   401'000LL);
+    EXPECT_EQ(snapshot.ethUsdtBestBidQuantityLots, 20LL);
+    EXPECT_EQ(snapshot.ethUsdtBestAskQuantityLots, 21LL);
+
+    EXPECT_EQ(snapshot.ethBtcBestBidPriceTicks,    66'000LL);
+    EXPECT_EQ(snapshot.ethBtcBestAskPriceTicks,    66'100LL);
+    EXPECT_EQ(snapshot.ethBtcBestBidQuantityLots,  5LL);
+    EXPECT_EQ(snapshot.ethBtcBestAskQuantityLots,  6LL);
+
+    EXPECT_TRUE(snapshot.allSymbolsSynchronized);
+}
+
+TEST(CrossRateSnapshot, CaptureTimestampIsNonZero)
+{
+    ThreeSymbolBook tripleBook;
+    const CrossRateSnapshot snapshot = captureFromBook(tripleBook);
+    // rdtsc is a monotonically increasing hardware counter; it is never zero
+    // on any real system that has been running for more than one clock cycle.
+    EXPECT_GT(snapshot.captureTimestampTicks, 0u);
+}
+
+TEST(CrossRateSnapshot, TwoConsecutiveCapturesHaveNonDecreasingTimestamps)
+{
+    ThreeSymbolBook tripleBook;
+    const CrossRateSnapshot firstSnapshot  = captureFromBook(tripleBook);
+    const CrossRateSnapshot secondSnapshot = captureFromBook(tripleBook);
+    // rdtsc is monotonically non-decreasing (barring CPU migration, which
+    // cannot happen during a synchronous two-line sequence).
+    EXPECT_GE(secondSnapshot.captureTimestampTicks,
+              firstSnapshot.captureTimestampTicks);
+}
+
