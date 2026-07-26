@@ -277,3 +277,30 @@ if(isIpoSupported)
     set_property(TARGET ingest_validation
                  PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 endif()
+
+# ---------------------------------------------------------------------------
+# Target: book_validation  (standalone Phase 2 live book-engine validation)
+#
+# Runs Engine + HotThread + ReplayEngine against real Binance data for
+# 120 seconds and verifies all Phase 2 acceptance criteria.  Not a ctest
+# target — requires a live network connection to run.
+# ---------------------------------------------------------------------------
+add_executable(book_validation
+    engine/validation/src/BookValidation.cpp
+    ${ARBITRAGE_ENGINE_SOURCES}
+)
+target_link_libraries(book_validation PRIVATE
+    arbitrage_engine_options
+    OpenSSL::SSL
+    OpenSSL::Crypto
+    simdjson
+    Threads::Threads
+)
+target_compile_options(book_validation PRIVATE
+    $<$<CONFIG:Release>:-O3 -march=native -DNDEBUG>
+    $<$<CONFIG:Debug>:-g -O0>
+)
+if(isIpoSupported)
+    set_property(TARGET book_validation
+                 PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+endif()
