@@ -137,6 +137,7 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/strategy/src/CrossRateCalculator.cpp
     engine/strategy/src/DepthAwareSizer.cpp
     engine/strategy/src/StrategyEngine.cpp
+    engine/simulation/src/FillSimulator.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -161,6 +162,7 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/IngestUnitTests.cpp
     engine/validation/src/BookUnitTests.cpp
     engine/validation/src/StrategyUnitTests.cpp
+    engine/validation/src/SimulationUnitTests.cpp
 )
 
 # ---------------------------------------------------------------------------
