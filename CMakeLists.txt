@@ -134,6 +134,8 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/book/src/BookChecksum.cpp
     engine/book/src/CrossRateSnapshot.cpp
     engine/replay/src/ReplayEngine.cpp
+    engine/strategy/src/CrossRateCalculator.cpp
+    engine/strategy/src/DepthAwareSizer.cpp
 )
 
 # ---------------------------------------------------------------------------
