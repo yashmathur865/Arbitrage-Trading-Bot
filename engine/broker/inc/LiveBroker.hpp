@@ -1,0 +1,101 @@
+#pragma once
+
+// LiveBroker.hpp — composition root for live triangular arbitrage execution.
+//
+// Wires together all Phase 5 broker components:
+//
+//   BinanceOrderRestClient (emergency)  ← KillSwitch::executeEmergencyCancelAll()
+//   KillSwitch                          ← risk enforcement + heartbeat
+//   OrderIoThread                       ← REST execution on a dedicated pinned thread
+//     └─ BinanceOrderRestClient (normal)← order submission
+//     └─ RateLimiter                    ← Binance rate-limit enforcement
+//     └─ LegRiskStateMachine            ← three-leg state machine
+//
+// Hot thread flow:
+//   1. attemptTrade(opportunity, snapshot)  — non-blocking; queues to OrderIoThread
+//   2. processCompletedAttempts()          — drain result ring; update metrics
+//
+// OrderIoThread flow (on its own pinned core):
+//   Pop signal → attempt() → [submit, fill] × 3 → push summary → update KillSwitch
+//
+// Two separate BinanceOrderRestClient instances are used intentionally:
+//   • emergencyOrderClient_ is called only from KillSwitch (rare, can block).
+//   • OrderIoThread has its own instance for normal order traffic.
+//   BinanceOrderRestClient is stateless (each sendRequest creates a TlsConnection)
+//   so two instances sharing the same BinanceAuthenticator is thread-safe.
+//
+// Implementation in LiveBroker.cpp.
+
+#include "book/inc/CrossRateSnapshot.hpp"
+#include "broker/inc/BinanceAuthenticator.hpp"
+#include "broker/inc/BinanceOrderRestClient.hpp"
+#include "broker/inc/KillSwitch.hpp"
+#include "broker/inc/OrderIoThread.hpp"
+#include "strategy/inc/TriangularOpportunity.hpp"
+
+#include <cstdint>
+
+namespace arbitrage::broker {
+
+// ---------------------------------------------------------------------------
+class LiveBroker
+{
+public:
+    LiveBroker(const BinanceAuthenticator&   authenticator,
+               const KillSwitch::RiskLimits& riskLimits,
+               bool                          useTestnet);
+
+    ~LiveBroker() noexcept;
+
+    LiveBroker(const LiveBroker&)            = delete;
+    LiveBroker& operator=(const LiveBroker&) = delete;
+
+    // Called by the hot thread after strategy signal detection.
+    // Non-blocking: queues the signal onto the OrderIoThread's SPSC ring.
+    // Returns false if:
+    //   • kill switch is triggered
+    //   • signal ring is full (prior attempt still executing)
+    [[nodiscard]] bool attemptTrade(
+        const arbitrage::strategy::TriangularOpportunity& opportunity,
+        const arbitrage::book::CrossRateSnapshot&          snapshot) noexcept;
+
+    // Drain completed attempt summaries from the result ring and update metrics.
+    // Call periodically from the hot thread (e.g., once per depth update).
+    void processCompletedAttempts() noexcept;
+
+    // Pin the order I/O thread to the given core and start processing.
+    void start(int orderIoThreadCoreIndex) noexcept;
+
+    // Signal the order I/O thread to stop, drain results, and join.
+    void stop() noexcept;
+
+    // -----------------------------------------------------------------------
+    // Metrics — updated by processCompletedAttempts().  Final after stop().
+    // -----------------------------------------------------------------------
+    [[nodiscard]] uint64_t totalTradesAttempted() const noexcept;
+    [[nodiscard]] uint64_t totalTradesCompleted() const noexcept;
+    [[nodiscard]] uint64_t totalTradesUnwound()   const noexcept;
+    [[nodiscard]] uint64_t totalTradesAborted()   const noexcept;
+    [[nodiscard]] int64_t  realizedPnlUsdtTicks() const noexcept;
+
+    // Direct access to the kill switch for signal-handler registration.
+    [[nodiscard]] KillSwitch& killSwitch() noexcept;
+
+private:
+    const BinanceAuthenticator& authenticator_;
+
+    // Emergency REST client: used exclusively by KillSwitch::executeEmergencyCancelAll().
+    // Kept separate from the order client inside OrderIoThread to avoid contention.
+    BinanceOrderRestClient emergencyOrderClient_;
+
+    KillSwitch    killSwitch_;
+    OrderIoThread orderIoThread_;
+
+    uint64_t totalTradesAttempted_{ 0u };
+    uint64_t totalTradesCompleted_{ 0u };
+    uint64_t totalTradesUnwound_{ 0u };
+    uint64_t totalTradesAborted_{ 0u };
+    int64_t  realizedPnlUsdtTicks_{ 0 };
+};
+
+}  // namespace arbitrage::broker

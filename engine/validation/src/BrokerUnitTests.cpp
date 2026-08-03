@@ -482,3 +482,406 @@ TEST(KillSwitch, EmergencyCancelAll_WithNullClient_DoesNotCrash)
     ks.executeEmergencyCancelAll();  // must not crash with null client
     EXPECT_TRUE(ks.isTriggered());
 }
+
+// ===========================================================================
+// Sub-Phase 5.6 — LegRiskStateMachine
+// ===========================================================================
+
+#include "broker/inc/LegRiskStateMachine.hpp"
+#include "book/inc/CrossRateSnapshot.hpp"
+
+using namespace arbitrage::book;
+using namespace arbitrage::strategy;
+
+namespace {
+
+// Profitable Direction A opportunity: USDT → ETH → BTC → USDT.
+TriangularOpportunity makeProfitableOpportunityA() noexcept
+{
+    TriangularOpportunity opp;
+    opp.direction                = TradeDirection::AToB;
+    opp.grossRatioExcess         = 5'000'000LL;
+    opp.netProfitBasisPoints     = 20LL;
+    opp.maximumNotionalUsdtTicks = 10'000LL;  // $100 expressed as USDT ticks
+    opp.captureTimestampTicks    = 0u;
+    return opp;
+}
+
+// Profitable Direction B opportunity: BTC → ETH → USDT → BTC.
+TriangularOpportunity makeProfitableOpportunityB() noexcept
+{
+    TriangularOpportunity opp;
+    opp.direction                = TradeDirection::BToA;
+    opp.grossRatioExcess         = 5'000'000LL;
+    opp.netProfitBasisPoints     = 20LL;
+    opp.maximumNotionalUsdtTicks = 10'000LL;
+    opp.captureTimestampTicks    = 0u;
+    return opp;
+}
+
+// Realistic top-of-book snapshot.
+CrossRateSnapshot makeTestSnapshot() noexcept
+{
+    CrossRateSnapshot snap;
+    snap.btcUsdtBestAskPriceTicks   = 6'000'000LL;  // $60,000 × kPriceFactor_BtcUsdt (100)
+    snap.btcUsdtBestBidPriceTicks   = 5'999'900LL;
+    snap.btcUsdtBestAskQuantityLots = 100'000LL;    // 1 BTC in lots
+    snap.btcUsdtBestBidQuantityLots = 100'000LL;
+    snap.ethUsdtBestAskPriceTicks   =   300'000LL;  // $3,000 × kPriceFactor_EthUsdt (100)
+    snap.ethUsdtBestBidPriceTicks   =   299'900LL;
+    snap.ethUsdtBestAskQuantityLots = 1'000'000LL;  // 100 ETH in lots
+    snap.ethUsdtBestBidQuantityLots = 1'000'000LL;
+    snap.ethBtcBestAskPriceTicks    =    50'000LL;  // 0.05 BTC × kPriceFactor_EthBtc (1e6)
+    snap.ethBtcBestBidPriceTicks    =    49'900LL;
+    snap.ethBtcBestAskQuantityLots  = 1'000'000LL;
+    snap.ethBtcBestBidQuantityLots  = 1'000'000LL;
+    snap.allSymbolsSynchronized     = true;
+    return snap;
+}
+
+// Build an OrderResult that looks like a successful market-order fill.
+OrderResult makeFilledResult(int64_t executedLots, int64_t cumulativeQuoteQtyTicks) noexcept
+{
+    OrderResult result;
+    result.status                      = OrderStatus::Filled;
+    result.executedQuantityLots        = executedLots;
+    result.cumulativeQuoteQuantityTicks = cumulativeQuoteQtyTicks;
+    result.exchangeOrderId             = 42'001u;
+    result.transactionTimestampMs      = 1'733'000'000'000u;
+    return result;
+}
+
+// Build an OrderResult that looks like a rejection with no execution.
+OrderResult makeRejectedResult() noexcept
+{
+    OrderResult result;
+    result.status = OrderStatus::Rejected;
+    return result;
+}
+
+}  // anonymous namespace
+
+// ---------------------------------------------------------------------------
+// Basic state and lifecycle
+// ---------------------------------------------------------------------------
+
+TEST(LegRiskStateMachine, DefaultState_IsIdle_ZeroInventory)
+{
+    LegRiskStateMachine machine;
+    EXPECT_EQ(machine.state(), LegRiskStateMachine::State::Idle);
+    EXPECT_TRUE(machine.isIdle());
+    EXPECT_FALSE(machine.needsOrderSubmission());
+    EXPECT_EQ(machine.netEthInventoryLots(), 0LL);
+    EXPECT_EQ(machine.netBtcInventoryLots(), 0LL);
+    EXPECT_EQ(machine.realizedPnlUsdtTicks(), 0LL);
+    EXPECT_EQ(machine.attemptSequenceNumber(), 0u);
+}
+
+TEST(LegRiskStateMachine, Attempt_ProfitableOpportunity_TransitionsToLeg1Pending)
+{
+    LegRiskStateMachine machine;
+    EXPECT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+    EXPECT_EQ(machine.state(), LegRiskStateMachine::State::Leg1Pending);
+    EXPECT_TRUE(machine.needsOrderSubmission());
+    EXPECT_EQ(machine.attemptSequenceNumber(), 1u);
+}
+
+TEST(LegRiskStateMachine, Attempt_UnprofitableOpportunity_ReturnsFalse_StaysIdle)
+{
+    LegRiskStateMachine machine;
+    TriangularOpportunity unprofitable{};  // default: direction==None, profit==0
+    EXPECT_FALSE(machine.attempt(unprofitable, makeTestSnapshot()));
+    EXPECT_TRUE(machine.isIdle());
+}
+
+TEST(LegRiskStateMachine, Attempt_WhileInProgress_ReturnsFalse)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+    EXPECT_FALSE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+}
+
+// ---------------------------------------------------------------------------
+// Leg 1 sizing — Direction A
+// ---------------------------------------------------------------------------
+
+TEST(LegRiskStateMachine, Leg1_DirectionA_BuildsEthUsdtBuyRequest_CorrectQuantity)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+
+    const OrderRequest& req = machine.currentOrderRequest();
+    EXPECT_EQ(req.symbolId, SymbolId::EthUsdt);
+    EXPECT_EQ(req.side, OrderSide::Buy);
+    // ETH lots = 10,000 ticks × 10,000 lots/ETH / 300,000 ticks/ETH = 333.
+    EXPECT_EQ(req.quantityLots, 333LL);
+}
+
+// ---------------------------------------------------------------------------
+// Direction A: Leg 1 reject → Idle
+// ---------------------------------------------------------------------------
+
+TEST(LegRiskStateMachine, Leg1Reject_TransitionsToIdle_ZeroInventory)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+
+    machine.onOrderResult(makeRejectedResult());
+
+    EXPECT_TRUE(machine.isIdle());
+    EXPECT_FALSE(machine.needsOrderSubmission());
+    EXPECT_EQ(machine.netEthInventoryLots(), 0LL);
+    EXPECT_EQ(machine.netBtcInventoryLots(), 0LL);
+}
+
+// ---------------------------------------------------------------------------
+// Direction A: Leg 1 fill → Leg 2 pending
+// ---------------------------------------------------------------------------
+
+TEST(LegRiskStateMachine, Leg1Fill_DirectionA_TransitionsToLeg2Pending_UpdatesEthInventory)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+
+    // Bought 333 ETH lots, spent 100,000 USDT ticks.
+    machine.onOrderResult(makeFilledResult(333LL, 100'000LL));
+
+    EXPECT_EQ(machine.state(), LegRiskStateMachine::State::Leg2Pending);
+    EXPECT_EQ(machine.netEthInventoryLots(), 333LL);
+    EXPECT_EQ(machine.netBtcInventoryLots(), 0LL);
+
+    // Leg 2 should be SELL ETHBTC with the exact ETH lots from leg 1.
+    const OrderRequest& leg2 = machine.currentOrderRequest();
+    EXPECT_EQ(leg2.symbolId, SymbolId::EthBtc);
+    EXPECT_EQ(leg2.side, OrderSide::Sell);
+    EXPECT_EQ(leg2.quantityLots, 333LL);
+}
+
+// ---------------------------------------------------------------------------
+// Direction A: Leg 2 reject → Unwinding (sell ETH back)
+// ---------------------------------------------------------------------------
+
+TEST(LegRiskStateMachine, Leg2Reject_DirectionA_TransitionsToUnwinding_SellEthUsdt)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+
+    machine.onOrderResult(makeFilledResult(333LL, 100'000LL));  // leg 1 fills
+    ASSERT_EQ(machine.state(), LegRiskStateMachine::State::Leg2Pending);
+
+    machine.onOrderResult(makeRejectedResult());  // leg 2 rejected
+
+    EXPECT_EQ(machine.state(), LegRiskStateMachine::State::Unwinding);
+    EXPECT_TRUE(machine.needsOrderSubmission());
+
+    const OrderRequest& unwind = machine.currentOrderRequest();
+    EXPECT_EQ(unwind.symbolId, SymbolId::EthUsdt);
+    EXPECT_EQ(unwind.side, OrderSide::Sell);
+    EXPECT_EQ(unwind.quantityLots, 333LL);
+}
+
+// ---------------------------------------------------------------------------
+// Direction A: Unwind fills → UnwindComplete, zero inventory, negative PnL
+// ---------------------------------------------------------------------------
+
+TEST(LegRiskStateMachine, UnwindFill_DirectionA_UnwindComplete_ZeroInventory_NegativePnL)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+
+    machine.onOrderResult(makeFilledResult(333LL, 100'000LL));  // leg 1
+    machine.onOrderResult(makeRejectedResult());                 // leg 2 → Unwinding
+
+    // Unwind: sold 333 ETH, received 99,000 USDT ticks (less than the 100,000 spent).
+    machine.onOrderResult(makeFilledResult(333LL, 99'000LL));
+
+    EXPECT_EQ(machine.state(), LegRiskStateMachine::State::UnwindComplete);
+    EXPECT_EQ(machine.netEthInventoryLots(), 0LL);
+    EXPECT_EQ(machine.netBtcInventoryLots(), 0LL);
+    EXPECT_EQ(machine.realizedPnlUsdtTicks(), -1'000LL);  // 99,000 - 100,000
+}
+
+// ---------------------------------------------------------------------------
+// Direction A: Unwind fails → Aborted (residual ETH position)
+// ---------------------------------------------------------------------------
+
+TEST(LegRiskStateMachine, UnwindReject_TransitionsToAborted_ResidualPosition)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+
+    machine.onOrderResult(makeFilledResult(333LL, 100'000LL));  // leg 1
+    machine.onOrderResult(makeRejectedResult());                 // leg 2 → Unwinding
+    machine.onOrderResult(makeRejectedResult());                 // unwind → Aborted
+
+    EXPECT_TRUE(machine.isAborted());
+    EXPECT_FALSE(machine.needsOrderSubmission());
+    EXPECT_EQ(machine.netEthInventoryLots(), 333LL);  // residual ETH still held
+}
+
+// ---------------------------------------------------------------------------
+// Direction A: All three legs complete, positive PnL, zero inventory
+// ---------------------------------------------------------------------------
+
+TEST(LegRiskStateMachine, AllThreeLegs_DirectionA_Complete_ZeroInventory_PositivePnL)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+
+    // Leg 1: BUY ETHUSDT — 333 ETH lots, spent 100,000 USDT ticks.
+    machine.onOrderResult(makeFilledResult(333LL, 100'000LL));
+    ASSERT_EQ(machine.state(), LegRiskStateMachine::State::Leg2Pending);
+
+    // Leg 2: SELL ETHBTC — sold 333 ETH, received BTC.
+    // cumulativeQuoteQty = 100 (1 BTC parsed at factor 100; lots = 100 × 1000 = 100,000).
+    machine.onOrderResult(makeFilledResult(333LL, 100LL));
+    ASSERT_EQ(machine.state(), LegRiskStateMachine::State::Leg3Pending);
+
+    // Leg 3 request should be SELL BTCUSDT with the BTC lots received.
+    const OrderRequest& leg3 = machine.currentOrderRequest();
+    EXPECT_EQ(leg3.symbolId, SymbolId::BtcUsdt);
+    EXPECT_EQ(leg3.side, OrderSide::Sell);
+    EXPECT_EQ(leg3.quantityLots, 100'000LL);  // 100 × 1000 = 100,000 BTC lots
+
+    // Leg 3: SELL BTCUSDT — sold 100,000 BTC lots, received 101,000 USDT ticks ($1,010).
+    machine.onOrderResult(makeFilledResult(100'000LL, 101'000LL));
+
+    EXPECT_TRUE(machine.isComplete());
+    EXPECT_EQ(machine.netEthInventoryLots(), 0LL);
+    EXPECT_EQ(machine.netBtcInventoryLots(), 0LL);
+    // PnL = 101,000 received - 100,000 spent = +1,000 USDT ticks.
+    EXPECT_EQ(machine.realizedPnlUsdtTicks(), 1'000LL);
+}
+
+// ---------------------------------------------------------------------------
+// Direction A: Leg 3 fail → Unwinding (sell BTC), then complete
+// ---------------------------------------------------------------------------
+
+TEST(LegRiskStateMachine, Leg3Reject_DirectionA_UnwindsSellBtcUsdt_ZeroInventory)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+
+    machine.onOrderResult(makeFilledResult(333LL, 100'000LL));  // leg 1
+    machine.onOrderResult(makeFilledResult(333LL, 100LL));       // leg 2: got BTC
+    ASSERT_EQ(machine.state(), LegRiskStateMachine::State::Leg3Pending);
+
+    machine.onOrderResult(makeRejectedResult());  // leg 3 → Unwinding
+    ASSERT_EQ(machine.state(), LegRiskStateMachine::State::Unwinding);
+
+    // Unwind must be SELL BTCUSDT with same quantity as leg 3 would have been.
+    const OrderRequest& unwind = machine.currentOrderRequest();
+    EXPECT_EQ(unwind.symbolId, SymbolId::BtcUsdt);
+    EXPECT_EQ(unwind.side, OrderSide::Sell);
+    EXPECT_EQ(unwind.quantityLots, 100'000LL);
+
+    // Unwind fills: sold BTC, received less USDT than originally spent.
+    machine.onOrderResult(makeFilledResult(100'000LL, 99'000LL));
+
+    EXPECT_EQ(machine.state(), LegRiskStateMachine::State::UnwindComplete);
+    EXPECT_EQ(machine.netEthInventoryLots(), 0LL);
+    EXPECT_EQ(machine.netBtcInventoryLots(), 0LL);
+    EXPECT_EQ(machine.realizedPnlUsdtTicks(), -1'000LL);  // 99,000 - 100,000
+}
+
+// ---------------------------------------------------------------------------
+// Sequence number increments; Complete auto-resets for next attempt
+// ---------------------------------------------------------------------------
+
+TEST(LegRiskStateMachine, Complete_AutoResets_ForNextAttempt)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+
+    machine.onOrderResult(makeFilledResult(333LL, 100'000LL));
+    machine.onOrderResult(makeFilledResult(333LL, 100LL));
+    machine.onOrderResult(makeFilledResult(100'000LL, 101'000LL));
+    ASSERT_TRUE(machine.isComplete());
+
+    // A second attempt should be accepted automatically.
+    EXPECT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+    EXPECT_EQ(machine.state(), LegRiskStateMachine::State::Leg1Pending);
+    EXPECT_EQ(machine.attemptSequenceNumber(), 2u);
+}
+
+TEST(LegRiskStateMachine, Aborted_BlocksNewAttempt)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+
+    machine.onOrderResult(makeFilledResult(333LL, 100'000LL));  // leg 1
+    machine.onOrderResult(makeRejectedResult());                 // leg 2 → Unwinding
+    machine.onOrderResult(makeRejectedResult());                 // unwind → Aborted
+
+    ASSERT_TRUE(machine.isAborted());
+    EXPECT_FALSE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+}
+
+// ---------------------------------------------------------------------------
+// Direction B: Leg 1 BUY ETHBTC — quantity and BTC deduction
+// ---------------------------------------------------------------------------
+
+TEST(LegRiskStateMachine, Leg1_DirectionB_BuildsEthBtcBuyRequest_NonZeroQuantity)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityB(), makeTestSnapshot()));
+
+    const OrderRequest& req = machine.currentOrderRequest();
+    EXPECT_EQ(req.symbolId, SymbolId::EthBtc);
+    EXPECT_EQ(req.side, OrderSide::Buy);
+    // ETH lots > 0: notional / (BTC price × ETH/BTC price)
+    EXPECT_GT(req.quantityLots, 0LL);
+}
+
+TEST(LegRiskStateMachine, Leg1Fill_DirectionB_DeductsBtcInventory)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityB(), makeTestSnapshot()));
+
+    // Bought 555 ETH lots; cumulativeQuoteQty = 5 (= 0.05 BTC × factor 100).
+    // BTC deducted = 5 × 1000 = 5,000 lots (0.05 BTC).
+    machine.onOrderResult(makeFilledResult(555LL, 5LL));
+
+    EXPECT_EQ(machine.state(), LegRiskStateMachine::State::Leg2Pending);
+    EXPECT_EQ(machine.netEthInventoryLots(), 555LL);
+    EXPECT_EQ(machine.netBtcInventoryLots(), -5'000LL);  // BTC spent
+
+    // Leg 2 for Direction B is SELL ETHUSDT.
+    const OrderRequest& leg2 = machine.currentOrderRequest();
+    EXPECT_EQ(leg2.symbolId, SymbolId::EthUsdt);
+    EXPECT_EQ(leg2.side, OrderSide::Sell);
+    EXPECT_EQ(leg2.quantityLots, 555LL);
+}
+
+TEST(LegRiskStateMachine, Leg2PartialFill_DirectionA_UnwindsResidualEth_NotFullLeg1)
+{
+    // Leg 1 buys 333 ETH lots.
+    // Leg 2 (SELL ETHBTC) only partially fills: 100 of 333 lots execute.
+    // The state machine must sell only the 233 residual lots, not the full 333.
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+
+    machine.onOrderResult(makeFilledResult(333LL, 100'000LL));  // leg 1: 333 ETH
+    ASSERT_EQ(machine.state(), LegRiskStateMachine::State::Leg2Pending);
+
+    // Leg 2 partial: only 100 ETH lots sold, got some BTC.
+    OrderResult partialLeg2;
+    partialLeg2.status                      = OrderStatus::PartiallyFilled;
+    partialLeg2.executedQuantityLots        = 100LL;   // 100 of 333 ETH executed
+    partialLeg2.cumulativeQuoteQuantityTicks = 30LL;   // ~0.3 BTC received (factor 100)
+
+    machine.onOrderResult(partialLeg2);
+
+    // State machine must go to Unwinding, not Leg3Pending.
+    EXPECT_EQ(machine.state(), LegRiskStateMachine::State::Unwinding);
+    EXPECT_TRUE(machine.needsOrderSubmission());
+
+    // Residual ETH = 333 - 100 = 233 lots.
+    EXPECT_EQ(machine.netEthInventoryLots(), 233LL);
+
+    // Unwind must sell exactly the 233 residual lots, not the original 333.
+    const OrderRequest& unwind = machine.currentOrderRequest();
+    EXPECT_EQ(unwind.symbolId, SymbolId::EthUsdt);
+    EXPECT_EQ(unwind.side, OrderSide::Sell);
+    EXPECT_EQ(unwind.quantityLots, 233LL);  // residual only, not full leg 1
+}

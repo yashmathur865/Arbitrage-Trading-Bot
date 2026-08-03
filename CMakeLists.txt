@@ -144,6 +144,9 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/broker/src/RateLimiter.cpp
     engine/broker/src/BinanceOrderRestClient.cpp
     engine/broker/src/KillSwitch.cpp
+    engine/broker/src/LegRiskStateMachine.cpp
+    engine/broker/src/OrderIoThread.cpp
+    engine/broker/src/LiveBroker.cpp
 )
 
 # ---------------------------------------------------------------------------
