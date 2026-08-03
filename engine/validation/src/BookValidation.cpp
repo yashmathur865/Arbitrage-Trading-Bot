@@ -115,7 +115,7 @@ int main()
         "/tmp/book_validation.log",
         "/tmp",
         2,  // ioThreadCoreIndex
-        1,  // hotThreadCoreIndex
+        4,  // hotThreadCoreIndex (physical core 2; isolated from main thread on physical core 0)
     };
 
     auto engine = std::make_unique<Engine>(config);

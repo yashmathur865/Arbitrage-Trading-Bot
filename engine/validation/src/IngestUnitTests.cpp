@@ -182,7 +182,7 @@ TEST(Engine, ConstructionDoesNotCrash)
         "/tmp/engine_construction_test.log",
         "/tmp",
         2,  // ioThreadCoreIndex
-        1,  // hotThreadCoreIndex
+        4,  // hotThreadCoreIndex (physical core 2; isolated from main thread on physical core 0)
     };
 
     Engine engine{ config };

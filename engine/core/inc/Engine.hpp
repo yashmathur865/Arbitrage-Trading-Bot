@@ -23,8 +23,20 @@ struct EngineConfig
 {
     std::string logOutputPath;
     std::string recordingOutputDirectory;
-    int         ioThreadCoreIndex  = 2;
-    int         hotThreadCoreIndex = 1;
+    // Core assignment rationale (i5-1135G7, 4 physical × 2 HT = 8 logical):
+    //   Main/owner thread → core 0  (physical 0, HT sibling: 1)
+    //   I/O thread        → core 2  (physical 1, HT sibling: 3)
+    //   Hot thread        → core 4  (physical 2, HT sibling: 5) — isolated from main thread
+    //
+    // Hot thread MUST NOT share a physical core with the main thread (core 0/1)
+    // because HT siblings share L1/L2, branch predictor and execution ports.
+    // The main thread's 100ms sleep loop would pollute hot-thread cache lines.
+    //
+    // Putting I/O (2) and hot (4) on separate physical cores means ring data
+    // travels via L3 (~10 ns). Acceptable for 100ms event rates; Phase C can
+    // reassign them to HT siblings (2+3) if L3 latency becomes measurable.
+    int ioThreadCoreIndex  = 2;
+    int hotThreadCoreIndex = 4;
 };
 
 // ---------------------------------------------------------------------------

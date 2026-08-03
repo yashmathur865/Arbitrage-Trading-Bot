@@ -67,7 +67,7 @@ int main()
         "/tmp/ingest_validation.log",
         "/tmp",
         2,  // ioThreadCoreIndex
-        1,  // hotThreadCoreIndex
+        4,  // hotThreadCoreIndex (physical core 2; isolated from main thread on physical core 0)
     };
 
     auto engine = std::make_unique<Engine>(config);
@@ -121,9 +121,9 @@ int main()
     }
 
     // -----------------------------------------------------------------------
-    // Stop the Engine (joins IoThread + HotThreadStub, flushes harness).
+    // Stop the Engine (joins IoThread + HotThread, flushes harness).
     // After stop() returns:
-    //   • IoThread and HotThreadStub are joined — all metrics are final.
+    //   • IoThread and HotThread are joined — all metrics are final.
     //   • Latency snapshots are written (printSummary ran while TLS was warm).
     //   • MarketDataRecorder is stopped (ring drained, file flushed/closed)
     //     but the global unique_ptr is still alive — safe to read counters.

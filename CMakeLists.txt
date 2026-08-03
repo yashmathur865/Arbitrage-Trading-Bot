@@ -157,6 +157,7 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/IoThreadTests.cpp
     engine/validation/src/IngestUnitTests.cpp
     engine/validation/src/BookUnitTests.cpp
+    engine/validation/src/StrategyUnitTests.cpp
 )
 
 # ---------------------------------------------------------------------------
