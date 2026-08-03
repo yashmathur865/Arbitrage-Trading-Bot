@@ -25,6 +25,10 @@
 #include <cstdint>
 #include <thread>
 
+// Forward declaration: avoids pulling the broker header stack into every
+// consumer of HotThread (tests, IoThread, etc.).
+namespace arbitrage::broker { class LiveBroker; }
+
 namespace arbitrage::core {
 
 class HotThread
@@ -44,6 +48,11 @@ public:
 
     // Signals the hot thread to stop and waits for it to join.
     void stop() noexcept;
+
+    // Attach a live broker.  When set, every profitable opportunity is queued
+    // to the broker's OrderIoThread and completed attempts are drained.
+    // Must be called before start().  Passing nullptr detaches the broker.
+    void setBroker(arbitrage::broker::LiveBroker* broker) noexcept;
 
     // -----------------------------------------------------------------------
     // Telemetry — valid only after stop() returns (threads joined).
@@ -115,6 +124,9 @@ private:
 
     // Strategy engine — stateless; held as a value member for future state.
     arbitrage::strategy::StrategyEngine strategyEngine_;
+
+    // Optional live broker — nullptr when running in simulation-only mode.
+    arbitrage::broker::LiveBroker* broker_{ nullptr };
 
     // Counters and latest data — written only by the hot thread;
     // read by the control thread only after join().

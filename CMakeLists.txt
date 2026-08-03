@@ -233,6 +233,30 @@ target_link_libraries(engine_tests_sanitized PRIVATE
 gtest_discover_tests(engine_tests_sanitized TEST_SUFFIX _sanitized)
 
 # ---------------------------------------------------------------------------
+# Target: live_validation — Phase 5.10 end-to-end broker validation binary.
+#
+# Connects the full engine pipeline against the Binance market-data stream and
+# sends orders to the testnet (or mainnet with ARBITRAGE_ALLOW_MAINNET=1).
+# Requires a JSON credential file at /tmp/binance_testnet_config.json or the
+# path passed as the first argument.  Exits cleanly if no credentials found.
+# ---------------------------------------------------------------------------
+add_executable(live_validation
+    ${ARBITRAGE_ENGINE_SOURCES}
+    engine/validation/src/LiveValidation.cpp
+)
+target_link_libraries(live_validation PRIVATE
+    arbitrage_base_options
+    OpenSSL::SSL
+    OpenSSL::Crypto
+    simdjson
+    Threads::Threads
+)
+target_compile_options(live_validation PRIVATE
+    $<$<CONFIG:Release>:-O3 -march=native -DNDEBUG>
+    $<$<CONFIG:Debug>:-g -O0>
+)
+
+# ---------------------------------------------------------------------------
 # Default build type
 # ---------------------------------------------------------------------------
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)

@@ -75,6 +75,8 @@ void Engine::start()
     // 4. Start the hot thread on its dedicated core.
     // -----------------------------------------------------------------------
     hotThread_ = std::make_unique<HotThread>(*hotRing_);
+    if (config_.liveBroker_ != nullptr)
+        hotThread_->setBroker(config_.liveBroker_);
     hotThread_->start(config_.hotThreadCoreIndex);
     logger.logInfo("Engine: hot thread started");
 
@@ -102,6 +104,18 @@ void Engine::start()
     }
 
     stop();
+}
+
+// ---------------------------------------------------------------------------
+// setBroker
+// ---------------------------------------------------------------------------
+
+void Engine::setBroker(arbitrage::broker::LiveBroker* broker) noexcept
+{
+    config_.liveBroker_ = broker;
+    // If hotThread_ already exists (called after start()), wire immediately.
+    if (hotThread_)
+        hotThread_->setBroker(broker);
 }
 
 // ---------------------------------------------------------------------------

@@ -885,3 +885,191 @@ TEST(LegRiskStateMachine, Leg2PartialFill_DirectionA_UnwindsResidualEth_NotFullL
     EXPECT_EQ(unwind.side, OrderSide::Sell);
     EXPECT_EQ(unwind.quantityLots, 233LL);  // residual only, not full leg 1
 }
+
+// ---------------------------------------------------------------------------
+// LocalError on Leg 1 is treated identically to Rejected (no execution)
+// ---------------------------------------------------------------------------
+
+TEST(LegRiskStateMachine, Leg1LocalError_TransitionsToIdle_ZeroInventory)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
+
+    OrderResult localError{};
+    localError.status = OrderStatus::LocalError;  // network failure; never reached exchange
+    machine.onOrderResult(localError);
+
+    EXPECT_TRUE(machine.isIdle());
+    EXPECT_EQ(machine.netEthInventoryLots(), 0LL);
+    EXPECT_EQ(machine.netBtcInventoryLots(), 0LL);
+}
+
+// ---------------------------------------------------------------------------
+// Direction B: all three legs complete, positive PnL in USDT ticks
+// ---------------------------------------------------------------------------
+
+TEST(LegRiskStateMachine, AllThreeLegs_DirectionB_Complete_PositivePnL)
+{
+    LegRiskStateMachine machine;
+    ASSERT_TRUE(machine.attempt(makeProfitableOpportunityB(), makeTestSnapshot()));
+
+    // Leg 1: BUY ETHBTC — bought 100,000 ETH lots (10 ETH).
+    // Spent 50 BTC-ticks (= 0.05 BTC × factor 100 → 50,000 BTC lots).
+    machine.onOrderResult(makeFilledResult(100'000LL, 50LL));
+    ASSERT_EQ(machine.state(), LegRiskStateMachine::State::Leg2Pending);
+    EXPECT_EQ(machine.netEthInventoryLots(), +100'000LL);
+    EXPECT_EQ(machine.netBtcInventoryLots(), -50'000LL);  // 50 × 1000
+
+    // Leg 2: SELL ETHUSDT — sold 100,000 ETH lots, received 3,000,000 USDT ticks ($30,000).
+    machine.onOrderResult(makeFilledResult(100'000LL, 3'000'000LL));
+    ASSERT_EQ(machine.state(), LegRiskStateMachine::State::Leg3Pending);
+    EXPECT_EQ(machine.netEthInventoryLots(), 0LL);
+
+    // Leg 3: BUY BTCUSDT — executed 51,000 BTC lots (slightly > 50,000 spent → profit).
+    machine.onOrderResult(makeFilledResult(51'000LL, 0LL));
+
+    EXPECT_TRUE(machine.isComplete());
+    EXPECT_EQ(machine.netEthInventoryLots(), 0LL);
+    // For Direction B, Complete leaves a positive net BTC delta = profit.
+    EXPECT_EQ(machine.netBtcInventoryLots(), +1'000LL);  // 51,000 - 50,000
+
+    // PnL = 1,000 × btcUsdtBidSnapshot / kQuantityFactor_BtcUsdt.
+    // = 1,000 × 5,999,900 / 100,000 = 59,999 USDT ticks.
+    EXPECT_GT(machine.realizedPnlUsdtTicks(), 0LL);
+    EXPECT_EQ(machine.realizedPnlUsdtTicks(), 59'999LL);
+}
+
+// ===========================================================================
+// Sub-Phase 5.7 — OrderIoThread (offline, no network)
+// ===========================================================================
+
+#include "broker/inc/OrderIoThread.hpp"
+
+TEST(OrderIoThread, DefaultMetrics_AllZero)
+{
+    const BinanceAuthenticator auth{ "/tmp/oit_test_nonexistent.json" };
+    KillSwitch::RiskLimits limits;
+    KillSwitch killSwitch{ nullptr, limits };
+    OrderIoThread thread{ auth, killSwitch, true };
+
+    EXPECT_EQ(thread.totalAttempts(),  0u);
+    EXPECT_EQ(thread.totalCompleted(), 0u);
+    EXPECT_EQ(thread.totalUnwound(),   0u);
+    EXPECT_EQ(thread.totalAborted(),   0u);
+}
+
+TEST(OrderIoThread, KillSwitchTriggered_TryPushSignalReturnsFalse)
+{
+    const BinanceAuthenticator auth{ "/tmp/oit_test_nonexistent.json" };
+    KillSwitch::RiskLimits limits;
+    KillSwitch killSwitch{ nullptr, limits };
+    OrderIoThread thread{ auth, killSwitch, true };
+
+    killSwitch.triggerKillSwitch();
+
+    TradingSignal signal{};
+    signal.opportunity = makeProfitableOpportunityA();
+    signal.snapshot    = makeTestSnapshot();
+
+    EXPECT_FALSE(thread.tryPushSignal(signal));
+}
+
+TEST(OrderIoThread, RingFull_TryPushSignalReturnsFalse)
+{
+    const BinanceAuthenticator auth{ "/tmp/oit_test_nonexistent.json" };
+    KillSwitch::RiskLimits limits;
+    KillSwitch killSwitch{ nullptr, limits };
+    OrderIoThread thread{ auth, killSwitch, true };
+
+    TradingSignal signal{};
+    signal.opportunity = makeProfitableOpportunityA();
+    signal.snapshot    = makeTestSnapshot();
+
+    // Fill the ring to capacity.
+    for (std::size_t slotIndex = 0u; slotIndex < OrderIoThread::kRingCapacity; ++slotIndex)
+        ASSERT_TRUE(thread.tryPushSignal(signal)) << "slot " << slotIndex;
+
+    // One more push must fail (ring full).
+    EXPECT_FALSE(thread.tryPushSignal(signal));
+}
+
+TEST(OrderIoThread, TradingSignalIsTriviallyCopyable)
+{
+    static_assert(std::is_trivially_copyable_v<TradingSignal>);
+    SUCCEED();
+}
+
+TEST(OrderIoThread, AttemptSummaryIsTriviallyCopyable)
+{
+    static_assert(std::is_trivially_copyable_v<AttemptSummary>);
+    SUCCEED();
+}
+
+// ===========================================================================
+// Sub-Phase 5.8 — LiveBroker (offline, no network)
+// ===========================================================================
+
+#include "broker/inc/LiveBroker.hpp"
+
+TEST(LiveBroker, DefaultMetrics_AllZero)
+{
+    const BinanceAuthenticator auth{ "/tmp/lb_test_nonexistent.json" };
+    KillSwitch::RiskLimits limits;
+    LiveBroker broker{ auth, limits, true };
+
+    EXPECT_EQ(broker.totalTradesAttempted(), 0u);
+    EXPECT_EQ(broker.totalTradesCompleted(), 0u);
+    EXPECT_EQ(broker.totalTradesUnwound(),   0u);
+    EXPECT_EQ(broker.totalTradesAborted(),   0u);
+    EXPECT_EQ(broker.realizedPnlUsdtTicks(), 0LL);
+    EXPECT_TRUE(broker.killSwitch().isTradingAllowed());
+}
+
+TEST(LiveBroker, AttemptTrade_KillSwitchTriggered_ReturnsFalse_CountUnchanged)
+{
+    const BinanceAuthenticator auth{ "/tmp/lb_test_nonexistent.json" };
+    KillSwitch::RiskLimits limits;
+    LiveBroker broker{ auth, limits, true };
+
+    broker.killSwitch().triggerKillSwitch();
+    ASSERT_FALSE(broker.killSwitch().isTradingAllowed());
+
+    EXPECT_FALSE(broker.attemptTrade(makeProfitableOpportunityA(), makeTestSnapshot()));
+    EXPECT_EQ(broker.totalTradesAttempted(), 0u);
+}
+
+TEST(LiveBroker, AttemptTrade_Succeeds_IncrementsTotalAttempted)
+{
+    const BinanceAuthenticator auth{ "/tmp/lb_test_nonexistent.json" };
+    KillSwitch::RiskLimits limits;
+    LiveBroker broker{ auth, limits, true };
+
+    EXPECT_TRUE(broker.attemptTrade(makeProfitableOpportunityA(), makeTestSnapshot()));
+    EXPECT_EQ(broker.totalTradesAttempted(), 1u);
+
+    EXPECT_TRUE(broker.attemptTrade(makeProfitableOpportunityB(), makeTestSnapshot()));
+    EXPECT_EQ(broker.totalTradesAttempted(), 2u);
+}
+
+TEST(LiveBroker, AttemptTrade_RingFull_ReturnsFalse)
+{
+    const BinanceAuthenticator auth{ "/tmp/lb_test_nonexistent.json" };
+    KillSwitch::RiskLimits limits;
+    LiveBroker broker{ auth, limits, true };
+
+    // Fill the signal ring (kRingCapacity = 16).
+    for (std::size_t slotIndex = 0u; slotIndex < OrderIoThread::kRingCapacity; ++slotIndex)
+        ASSERT_TRUE(broker.attemptTrade(makeProfitableOpportunityA(), makeTestSnapshot()))
+            << "slot " << slotIndex;
+
+    // One more push must fail.
+    EXPECT_FALSE(broker.attemptTrade(makeProfitableOpportunityA(), makeTestSnapshot()));
+}
+
+TEST(LiveBroker, Stop_WithoutStart_DoesNotCrash)
+{
+    const BinanceAuthenticator auth{ "/tmp/lb_test_nonexistent.json" };
+    KillSwitch::RiskLimits limits;
+    LiveBroker broker{ auth, limits, true };
+    broker.stop();  // thread was never started — must not crash or hang
+}

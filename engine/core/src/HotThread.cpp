@@ -1,4 +1,5 @@
 #include "core/inc/HotThread.hpp"
+#include "broker/inc/LiveBroker.hpp"
 #include "platform/inc/ThreadControl.hpp"
 
 namespace arbitrage::core {
@@ -51,6 +52,11 @@ void HotThread::stop() noexcept
 
     stopRequested_.store(true, std::memory_order_release);
     hotThread_.join();
+}
+
+void HotThread::setBroker(arbitrage::broker::LiveBroker* broker) noexcept
+{
+    broker_ = broker;
 }
 
 // ---------------------------------------------------------------------------
@@ -109,7 +115,16 @@ void HotThread::hotThreadLoop() noexcept
                     maximumNetProfitBasisPoints_ = opportunity.netProfitBasisPoints;
                 totalNetProfitBasisPoints_ += opportunity.netProfitBasisPoints;
                 lastOpportunity_ = opportunity;
+
+                // Attempt the trade on the live broker (non-blocking SPSC push).
+                if (broker_ != nullptr)
+                    static_cast<void>(broker_->attemptTrade(opportunity, latestSnapshot_));
             }
+
+            // Drain any completed attempt summaries from the broker result ring.
+            // Called every update (O(1) when empty) so results are processed promptly.
+            if (broker_ != nullptr)
+                broker_->processCompletedAttempts();
 
             // ---------------------------------------------------------------
             // 4. Bookkeeping.

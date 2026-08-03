@@ -18,6 +18,9 @@
 #include <memory>
 #include <string>
 
+// Forward declaration: avoids pulling the broker stack into every Engine consumer.
+namespace arbitrage::broker { class LiveBroker; }
+
 namespace arbitrage::core {
 
 struct EngineConfig
@@ -38,6 +41,11 @@ struct EngineConfig
     // reassign them to HT siblings (2+3) if L3 latency becomes measurable.
     int ioThreadCoreIndex  = 2;
     int hotThreadCoreIndex = 4;
+
+    // Optional live broker wired into the hot thread.
+    // When non-null, every profitable signal is queued to the broker's
+    // OrderIoThread via a non-blocking SPSC ring push.
+    arbitrage::broker::LiveBroker* liveBroker_{ nullptr };
 };
 
 // ---------------------------------------------------------------------------
@@ -57,6 +65,11 @@ public:
     // Signals both threads to stop, drains them in order, then shuts down the
     // harness.  Safe to call from a signal handler (sets an atomic flag only).
     void stop() noexcept;
+
+    // Attach a live broker before calling start().
+    // The HotThread will call broker->attemptTrade() for every profitable signal
+    // and drain results via broker->processCompletedAttempts() on each tick.
+    void setBroker(arbitrage::broker::LiveBroker* broker) noexcept;
 
     // -----------------------------------------------------------------------
     // Metrics — valid only after stop() returns (threads joined, values final).
