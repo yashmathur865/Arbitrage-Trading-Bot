@@ -10,6 +10,7 @@
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <cstring>
@@ -99,6 +100,20 @@ TlsResult TlsConnection::connect(std::string_view hostname,
         return TlsResult::ConnectionFailed;
 
     socketFd_ = newSocketFileDescriptor;
+
+    // Apply socket-level read/write timeouts before the TLS handshake so that
+    // every SSL_read / SSL_write call is bounded.  Protects the OrderIoThread
+    // from blocking indefinitely on a hung exchange connection.
+    if (timeoutMs_ > 0)
+    {
+        struct timeval socketTimeout{};
+        socketTimeout.tv_sec  = timeoutMs_ / 1000;
+        socketTimeout.tv_usec = (timeoutMs_ % 1000) * 1000;
+        ::setsockopt(socketFd_, SOL_SOCKET, SO_RCVTIMEO,
+                     &socketTimeout, static_cast<socklen_t>(sizeof(socketTimeout)));
+        ::setsockopt(socketFd_, SOL_SOCKET, SO_SNDTIMEO,
+                     &socketTimeout, static_cast<socklen_t>(sizeof(socketTimeout)));
+    }
 
     // -----------------------------------------------------------------------
     // 3. Create TLS context with full peer certificate verification.

@@ -27,7 +27,9 @@
 #include "broker/inc/BinanceAuthenticator.hpp"
 #include "broker/inc/KillSwitch.hpp"
 #include "broker/inc/LiveBroker.hpp"
+#include "config/inc/EngineJsonConfig.hpp"
 #include "core/inc/Engine.hpp"
+#include "telemetry/inc/TelemetryWriter.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -122,36 +124,54 @@ int main(int argc, char* argv[]) noexcept
     }
 
     // -----------------------------------------------------------------------
-    // Risk limits — conservative defaults for testnet validation.
+    // Load engine config (defaults if file not present).
     // -----------------------------------------------------------------------
-    arbitrage::broker::KillSwitch::RiskLimits riskLimits;
-    riskLimits.maximumEthInventoryLots    =  10'000LL;   //  1 ETH  maximum
-    riskLimits.maximumBtcInventoryLots    =  10'000LL;   //  0.1 BTC maximum
-    riskLimits.maximumDrawdownUsdtTicks   = 100 * 100LL; // $100 drawdown limit
-    riskLimits.maximumTradesPerMinute     = 6u;
+    const arbitrage::config::EngineJsonConfig jsonConfig =
+        arbitrage::config::EngineJsonConfig::loadFromFile(
+            "/tmp/arbitrage_engine_config.json");
+
+    // -----------------------------------------------------------------------
+    // Risk limits — use from config, fall back to conservative testnet defaults.
+    // -----------------------------------------------------------------------
+    arbitrage::broker::KillSwitch::RiskLimits riskLimits = jsonConfig.toRiskLimits();
+    if (!jsonConfig.loaded)
+    {
+        // Conservative defaults for testnet validation.
+        riskLimits.maximumEthInventoryLots    =  10'000LL;
+        riskLimits.maximumBtcInventoryLots    =  10'000LL;
+        riskLimits.maximumDrawdownUsdtTicks   = 100 * 100LL;
+        riskLimits.maximumTradesPerMinute     = 6u;
+    }
 
     // -----------------------------------------------------------------------
     // Create the live broker.
     // -----------------------------------------------------------------------
-    const bool useTestnet = auth.isTestnet();
-    arbitrage::broker::LiveBroker broker{ auth, riskLimits, useTestnet };
+    const bool useTestnet     = auth.isTestnet();
+    const int  restTimeoutMs  = jsonConfig.loaded ? jsonConfig.restTimeoutMs : 5000;
+    arbitrage::broker::LiveBroker broker{ auth, riskLimits, useTestnet, restTimeoutMs };
 
     // -----------------------------------------------------------------------
     // Create and configure the engine.
     // -----------------------------------------------------------------------
-    arbitrage::core::EngineConfig engineConfig;
-    engineConfig.logOutputPath             = "/tmp/live_validation.log";
-    engineConfig.recordingOutputDirectory  = "/tmp/";
-    engineConfig.ioThreadCoreIndex         = 2;
-    engineConfig.hotThreadCoreIndex        = 4;
-    engineConfig.liveBroker_               = &broker;
+    arbitrage::core::Engine engine{ jsonConfig.toEngineConfig() };
 
-    arbitrage::core::Engine engine{ engineConfig };
+    // Wire the live broker into the hot thread.
+    engine.setBroker(&broker);
 
     // -----------------------------------------------------------------------
-    // Start the order I/O thread (pinned to core 6) before the engine.
+    // Start the telemetry writer (writes /tmp/arbitrage_telemetry.json every second).
     // -----------------------------------------------------------------------
-    broker.start(6 /*orderIoThreadCoreIndex*/);
+    const std::string telemetryPath =
+        jsonConfig.loaded ? jsonConfig.telemetryOutputPath : "/tmp/arbitrage_telemetry.json";
+    arbitrage::telemetry::TelemetryWriter telemetry{ engine, &broker, telemetryPath };
+    telemetry.start();
+
+    // -----------------------------------------------------------------------
+    // Start the order I/O thread (pinned to core from config, default 6).
+    // -----------------------------------------------------------------------
+    const int orderIoCore =
+        jsonConfig.loaded ? jsonConfig.orderIoThreadCoreIndex : 6;
+    broker.start(orderIoCore);
 
     // -----------------------------------------------------------------------
     // Install a signal handler so Ctrl+C prints the summary before exiting.
@@ -209,6 +229,7 @@ int main(int argc, char* argv[]) noexcept
     engine.stop();
     engineThread.join();
 
+    telemetry.stop();
     broker.processCompletedAttempts();
     broker.stop();
 

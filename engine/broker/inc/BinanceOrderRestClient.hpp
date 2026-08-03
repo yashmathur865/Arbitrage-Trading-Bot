@@ -25,9 +25,11 @@ class BinanceOrderRestClient
 {
 public:
     BinanceOrderRestClient(const BinanceAuthenticator& authenticator,
-                           bool                         useTestnet);
+                           bool                         useTestnet,
+                           int                          restTimeoutMs = 0);
 
-    // POST /api/v3/order — market order.
+    // Returns true when connected to mainnet (useTestnet == false).
+    [[nodiscard]] bool isMainnet() const noexcept { return !useTestnet_; }
     // Blocks until the exchange responds (typically 20–200 ms over internet).
     // Returns status == LocalError on any network or signing failure.
     [[nodiscard]] OrderResult submitMarketOrder(
@@ -48,6 +50,7 @@ public:
 private:
     const BinanceAuthenticator& authenticator_;
     bool                        useTestnet_;
+    int                         restTimeoutMs_{ 0 };
 
     // Build and send one HTTP request, return the raw response body.
     // method: "POST", "DELETE", "GET"

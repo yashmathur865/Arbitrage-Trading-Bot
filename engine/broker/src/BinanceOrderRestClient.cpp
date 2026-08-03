@@ -149,9 +149,11 @@ uint32_t parseOpenOrdersCancelCount(const std::string& body) noexcept
 
 BinanceOrderRestClient::BinanceOrderRestClient(
     const BinanceAuthenticator& authenticator,
-    bool                         useTestnet)
+    bool                         useTestnet,
+    int                          restTimeoutMs)
     : authenticator_{ authenticator }
     , useTestnet_{ useTestnet }
+    , restTimeoutMs_{ restTimeoutMs }
 {}
 
 // ---------------------------------------------------------------------------
@@ -167,6 +169,8 @@ std::string BinanceOrderRestClient::sendRequest(
         useTestnet_ ? kTestnetHost : kMainnetHost;
 
     TlsConnection tlsConnection;
+    if (restTimeoutMs_ > 0)
+        tlsConnection.setTimeout(restTimeoutMs_);
     if (tlsConnection.connect(hostname, "443") != TlsResult::Success)
         return {};
 

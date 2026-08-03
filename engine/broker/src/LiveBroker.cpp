@@ -1,6 +1,34 @@
 #include "broker/inc/LiveBroker.hpp"
+#include "broker/inc/StartupSafety.hpp"
+#include "exchange/inc/ExchangeInfoLoader.hpp"
+#include "network/inc/HttpRestClient.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace arbitrage::broker {
+
+using namespace std::chrono;
+
+// ---------------------------------------------------------------------------
+// Alert file helpers
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// 32-byte aborted alert record written via pwrite() to the alert file.
+struct AbortedAlert
+{
+    uint64_t timestampMs;
+    uint64_t attemptSequenceNumber;
+    int64_t  residualEthInventoryLots;
+    int64_t  residualBtcInventoryLots;
+};
+static_assert(sizeof(AbortedAlert) == 32u);
+
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // Construction / destruction
@@ -9,16 +37,25 @@ namespace arbitrage::broker {
 LiveBroker::LiveBroker(
     const BinanceAuthenticator&   authenticator,
     const KillSwitch::RiskLimits& riskLimits,
-    bool                          useTestnet)
+    bool                          useTestnet,
+    int                           restTimeoutMs)
     : authenticator_{ authenticator }
-    , emergencyOrderClient_{ authenticator, useTestnet }
+    , emergencyOrderClient_{ authenticator, useTestnet, restTimeoutMs }
     , killSwitch_{ &emergencyOrderClient_, riskLimits }
-    , orderIoThread_{ authenticator, killSwitch_, useTestnet }
+    , orderIoThread_{ authenticator, killSwitch_, useTestnet, restTimeoutMs }
+    , balanceChecker_{ authenticator, useTestnet }
+    , maximumTradesPerMinute_{ riskLimits.maximumTradesPerMinute }
+    , minuteWindowStart_{ steady_clock::now() }
 {}
 
 LiveBroker::~LiveBroker() noexcept
 {
     stop();
+    if (abortedAlertFd_ >= 0)
+    {
+        ::close(abortedAlertFd_);
+        abortedAlertFd_ = -1;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -31,6 +68,22 @@ bool LiveBroker::attemptTrade(
 {
     if (!killSwitch_.isTradingAllowed())
         return false;
+
+    // Trades-per-minute rate limiter.
+    if (maximumTradesPerMinute_ > 0u)
+    {
+        const auto now      = steady_clock::now();
+        const auto windowAge =
+            duration_cast<seconds>(now - minuteWindowStart_).count();
+        if (windowAge >= 60)
+        {
+            minuteWindowStart_         = now;
+            tradesAttemptedThisMinute_ = 0u;
+        }
+        if (tradesAttemptedThisMinute_ >= maximumTradesPerMinute_)
+            return false;
+        ++tradesAttemptedThisMinute_;
+    }
 
     TradingSignal signal{};
     signal.opportunity = opportunity;
@@ -58,13 +111,46 @@ void LiveBroker::processCompletedAttempts() noexcept
         {
             case LegRiskStateMachine::State::Complete:
                 ++totalTradesCompleted_;
+                executionMetrics_.recordAttempt(
+                    summary.signalCaptureTimestampTicks,
+                    summary.allLegsFilledTimestampTicks,
+                    summary.predictedPnlBasisPoints,
+                    /* realizedPnlBps ≈ */ summary.realizedPnlUsdtTicks / 100LL,
+                    true);
                 break;
             case LegRiskStateMachine::State::UnwindComplete:
                 ++totalTradesUnwound_;
+                executionMetrics_.recordAttempt(
+                    summary.signalCaptureTimestampTicks,
+                    summary.allLegsFilledTimestampTicks,
+                    summary.predictedPnlBasisPoints,
+                    summary.realizedPnlUsdtTicks / 100LL,
+                    false);
                 break;
             case LegRiskStateMachine::State::Aborted:
+            {
                 ++totalTradesAborted_;
+                // Write alert file for Python watchdog (6.7).
+                if (abortedAlertFd_ >= 0)
+                {
+                    const auto tsMs = static_cast<uint64_t>(
+                        duration_cast<milliseconds>(
+                            system_clock::now().time_since_epoch()).count());
+                    AbortedAlert alert{};
+                    alert.timestampMs              = tsMs;
+                    alert.attemptSequenceNumber    = summary.attemptSequenceNumber;
+                    alert.residualEthInventoryLots = summary.netEthInventoryLots;
+                    alert.residualBtcInventoryLots = summary.netBtcInventoryLots;
+                    static_cast<void>(
+                        ::pwrite(abortedAlertFd_, &alert, sizeof(alert), 0));
+                    std::fprintf(stderr,
+                                 "[LiveBroker] ABORTED POSITION — ETH=%lld lots BTC=%lld lots."
+                                 " Alert written to /tmp/arbitrage_aborted_alert.bin\n",
+                                 static_cast<long long>(alert.residualEthInventoryLots),
+                                 static_cast<long long>(alert.residualBtcInventoryLots));
+                }
                 break;
+            }
             default:
                 break;
         }
@@ -72,13 +158,46 @@ void LiveBroker::processCompletedAttempts() noexcept
 }
 
 // ---------------------------------------------------------------------------
-// start / stop
+// start — startup safety + exchange info + launch thread
 // ---------------------------------------------------------------------------
 
 void LiveBroker::start(int orderIoThreadCoreIndex) noexcept
 {
+    // Open the aborted-alert file (create / truncate on startup).
+    abortedAlertFd_ = ::open("/tmp/arbitrage_aborted_alert.bin",
+                              O_WRONLY | O_CREAT, 0644);
+
+    // Verify account has sufficient balance (Phase 7.5).
+    if (!balanceChecker_.refresh())
+        std::fprintf(stderr, "[LiveBroker] Balance check failed \u2014 continuing with unknown balance.\n");
+
+    // Run startup safety: cancel all orphaned open orders.
+    const StartupSafetyResult safetyResult = runStartupSafety(emergencyOrderClient_);
+    if (!safetyResult.success)
+    {
+        std::fprintf(stderr,
+                     "[LiveBroker] Startup safety failed — triggering kill switch.\n");
+        killSwitch_.triggerKillSwitch();
+        return;
+    }
+
+    // Fetch exchange filters (tick/step sizes) and pass to OrderIoThread.
+    // Exchange info is a public endpoint; use mainnet regardless of trading mode
+    // since testnet and mainnet have identical LOT_SIZE / PRICE_FILTER values.
+    arbitrage::network::HttpRestClient httpClient;
+    arbitrage::exchange::ExchangeInfoLoader loader{ httpClient, false /* mainnet */ };
+    if (loader.load())
+        orderIoThread_.setExchangeInfo(loader.info());
+    else
+        std::fprintf(stderr, "[LiveBroker] ExchangeInfo load failed — "
+                              "using compile-time defaults.\n");
+
     orderIoThread_.start(orderIoThreadCoreIndex);
 }
+
+// ---------------------------------------------------------------------------
+// stop
+// ---------------------------------------------------------------------------
 
 void LiveBroker::stop() noexcept
 {
@@ -95,10 +214,8 @@ uint64_t LiveBroker::totalTradesCompleted() const noexcept { return totalTradesC
 uint64_t LiveBroker::totalTradesUnwound()   const noexcept { return totalTradesUnwound_;   }
 uint64_t LiveBroker::totalTradesAborted()   const noexcept { return totalTradesAborted_;   }
 int64_t  LiveBroker::realizedPnlUsdtTicks() const noexcept { return realizedPnlUsdtTicks_; }
-
-KillSwitch& LiveBroker::killSwitch() noexcept
-{
-    return killSwitch_;
-}
+KillSwitch& LiveBroker::killSwitch() noexcept             { return killSwitch_; }
+const KillSwitch& LiveBroker::killSwitch() const noexcept { return killSwitch_; }
+const ExecutionMetrics& LiveBroker::executionMetrics() const noexcept { return executionMetrics_; }
 
 }  // namespace arbitrage::broker

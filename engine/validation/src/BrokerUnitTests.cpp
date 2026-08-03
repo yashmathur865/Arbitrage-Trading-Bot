@@ -1055,6 +1055,7 @@ TEST(LiveBroker, AttemptTrade_RingFull_ReturnsFalse)
 {
     const BinanceAuthenticator auth{ "/tmp/lb_test_nonexistent.json" };
     KillSwitch::RiskLimits limits;
+    limits.maximumTradesPerMinute = 0u;  // unlimited — we're testing ring backpressure
     LiveBroker broker{ auth, limits, true };
 
     // Fill the signal ring (kRingCapacity = 16).

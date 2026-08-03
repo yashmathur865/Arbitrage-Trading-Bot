@@ -1,4 +1,5 @@
 #include "broker/inc/OrderIoThread.hpp"
+#include "broker/inc/OrderQuantityValidator.hpp"
 #include "exchange/inc/BinanceTypes.hpp"
 #include "harness/inc/CpuClock.hpp"
 #include "platform/inc/ThreadControl.hpp"
@@ -20,12 +21,23 @@ using namespace arbitrage::platform;
 OrderIoThread::OrderIoThread(
     const BinanceAuthenticator& authenticator,
     KillSwitch&                  killSwitch,
-    bool                         useTestnet)
+    bool                         useTestnet,
+    int                          restTimeoutMs)
     : authenticator_{ authenticator }
     , killSwitch_{ killSwitch }
     , useTestnet_{ useTestnet }
-    , orderClient_{ authenticator, useTestnet }
+    , restTimeoutMs_{ restTimeoutMs }
+    , orderClient_{ authenticator, useTestnet, restTimeoutMs }
+    , wsOrderClient_{ authenticator, useTestnet, (restTimeoutMs > 0) ? restTimeoutMs : 5'000 }
+    , listenKeyManager_{ authenticator, useTestnet }
+    , userDataStream_{ listenKeyManager_, useTestnet }
 {}
+
+void OrderIoThread::setExchangeInfo(
+    const arbitrage::exchange::ExchangeInfo& info) noexcept
+{
+    exchangeInfo_ = info;
+}
 
 // ---------------------------------------------------------------------------
 // Hot-thread-side methods
@@ -50,6 +62,20 @@ bool OrderIoThread::tryPopResult(AttemptSummary& summary) noexcept
 void OrderIoThread::start(int coreIndex) noexcept
 {
     shouldStop_.store(false, std::memory_order_relaxed);
+
+    // Attempt to obtain User Data Stream listen key and start its keep-alive.
+    if (listenKeyManager_.obtain())
+    {
+        listenKeyManager_.start();
+        userDataStream_.start();
+    }
+
+    // Attempt WebSocket order API connection (non-fatal if it fails — REST fallback).
+    if (wsOrderClient_.connect())
+        std::printf("[OrderIoThread] WebSocket order client connected (low-latency path active)\n");
+    else
+        std::fprintf(stderr, "[OrderIoThread] WS connect failed — using REST fallback\n");
+
     thread_ = std::thread([this, coreIndex]() noexcept
     {
         static_cast<void>(pinCurrentThreadToCore(coreIndex));
@@ -64,6 +90,9 @@ void OrderIoThread::stop() noexcept
         return;
     shouldStop_.store(true, std::memory_order_release);
     thread_.join();
+    userDataStream_.stop();
+    listenKeyManager_.stop();
+    wsOrderClient_.disconnect();
 }
 
 // ---------------------------------------------------------------------------
@@ -115,6 +144,8 @@ void OrderIoThread::processSignal(const TradingSignal& signal) noexcept
 
     ++totalAttempts_;
 
+    uint64_t allLegsFilledTimestampTicks = 0u;
+
     while (stateMachine_.needsOrderSubmission())
     {
         if (!killSwitch_.isTradingAllowed())
@@ -126,48 +157,84 @@ void OrderIoThread::processSignal(const TradingSignal& signal) noexcept
         OrderRequest orderRequest   = stateMachine_.currentOrderRequest();
         orderRequest.clientOrderId  = readCurrentTimestamp().ticks;
 
-        // Record inventory state before this fill for delta computation.
+        // Validate and adjust lot sizes before submission (6.6).
+        const auto& filters = exchangeInfo_.filtersFor(orderRequest.symbolId);
+        if (filters.loaded)
+        {
+            int64_t estimatedPriceTicks = 0;
+            switch (orderRequest.symbolId)
+            {
+                case arbitrage::exchange::SymbolId::BtcUsdt:
+                    estimatedPriceTicks = (orderRequest.side == OrderSide::Buy)
+                        ? signal.snapshot.btcUsdtBestAskPriceTicks
+                        : signal.snapshot.btcUsdtBestBidPriceTicks;
+                    break;
+                case arbitrage::exchange::SymbolId::EthUsdt:
+                    estimatedPriceTicks = (orderRequest.side == OrderSide::Buy)
+                        ? signal.snapshot.ethUsdtBestAskPriceTicks
+                        : signal.snapshot.ethUsdtBestBidPriceTicks;
+                    break;
+                case arbitrage::exchange::SymbolId::EthBtc:
+                    estimatedPriceTicks = (orderRequest.side == OrderSide::Buy)
+                        ? signal.snapshot.ethBtcBestAskPriceTicks
+                        : signal.snapshot.ethBtcBestBidPriceTicks;
+                    break;
+                default:
+                    break;
+            }
+            const ValidationResult validation =
+                validateAndAdjustQuantity(orderRequest, filters, estimatedPriceTicks);
+            if (!validation.valid)
+            {
+                OrderResult localError{};
+                localError.status = OrderStatus::LocalError;
+                stateMachine_.onOrderResult(localError);
+                continue;
+            }
+            orderRequest.quantityLots = validation.adjustedQuantityLots;
+        }
+
         const int64_t prevEthLots = stateMachine_.netEthInventoryLots();
         const int64_t prevBtcLots = stateMachine_.netBtcInventoryLots();
 
-        // Submit the market order (blocks until exchange responds, ~50-200 ms).
-        const OrderResult result = orderClient_.submitMarketOrder(orderRequest);
-        rateLimiter_.recordOrderSent();
+        // Use WebSocket order client if connected (Phase 7 low-latency path);
+        // fall back to REST if not connected or WS fails.
+        const OrderResult result = wsOrderClient_.isConnected()
+            ? wsOrderClient_.submitMarketOrder(orderRequest)
+            : orderClient_.submitMarketOrder(orderRequest);
 
-        // Refresh the heartbeat immediately after each blocking REST call so the
-        // Python watchdog never observes a stale file during a multi-leg sequence.
-        // A 3-leg trade can block for 150-600 ms; without this the watchdog
-        // (2-second staleness threshold) could fire a spurious emergency cancel-all.
+        rateLimiter_.recordOrderSent();
         killSwitch_.writeHeartbeat();
 
-        // Advance the state machine.
+        // Stamp when the final leg fills for execution latency measurement.
+        if (!stateMachine_.needsOrderSubmission() ||
+            result.status == OrderStatus::Filled ||
+            result.status == OrderStatus::PartiallyFilled)
+        {
+            allLegsFilledTimestampTicks = readCurrentTimestamp().ticks;
+        }
+
         stateMachine_.onOrderResult(result);
 
-        // Forward inventory deltas to the KillSwitch for real-time risk checks.
         const int64_t ethDelta = stateMachine_.netEthInventoryLots() - prevEthLots;
         const int64_t btcDelta = stateMachine_.netBtcInventoryLots() - prevBtcLots;
 
         if (ethDelta != 0)
-        {
-            // ETH changes use the symbol of the order that caused them.
             killSwitch_.updateInventory(orderRequest.symbolId, ethDelta, 0LL);
-        }
         if (btcDelta != 0)
-        {
-            // BTC changes always map to BTCUSDT from KillSwitch's perspective.
             killSwitch_.updateInventory(SymbolId::BtcUsdt, btcDelta, 0LL);
-        }
     }
 
-    // Build and push the attempt summary to the result ring.
-    // If the ring is full (hot thread behind on draining), the summary is
-    // dropped.  Metrics will be stale but safety is unaffected.
+    // Build and push the attempt summary (includes timing for ExecutionMetrics).
     AttemptSummary summary{};
-    summary.attemptSequenceNumber = stateMachine_.attemptSequenceNumber();
-    summary.finalState            = stateMachine_.state();
-    summary.realizedPnlUsdtTicks  = stateMachine_.realizedPnlUsdtTicks();
-    summary.netEthInventoryLots   = stateMachine_.netEthInventoryLots();
-    summary.netBtcInventoryLots   = stateMachine_.netBtcInventoryLots();
+    summary.attemptSequenceNumber         = stateMachine_.attemptSequenceNumber();
+    summary.finalState                    = stateMachine_.state();
+    summary.realizedPnlUsdtTicks          = stateMachine_.realizedPnlUsdtTicks();
+    summary.netEthInventoryLots           = stateMachine_.netEthInventoryLots();
+    summary.netBtcInventoryLots           = stateMachine_.netBtcInventoryLots();
+    summary.signalCaptureTimestampTicks   = signal.opportunity.captureTimestampTicks;
+    summary.allLegsFilledTimestampTicks   = allLegsFilledTimestampTicks;
+    summary.predictedPnlBasisPoints       = signal.opportunity.netProfitBasisPoints;
 
     static_cast<void>(resultRing_.tryPush(summary));
 

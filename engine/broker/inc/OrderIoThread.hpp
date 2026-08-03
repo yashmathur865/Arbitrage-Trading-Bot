@@ -24,8 +24,12 @@
 #include "broker/inc/BinanceOrderRestClient.hpp"
 #include "broker/inc/KillSwitch.hpp"
 #include "broker/inc/LegRiskStateMachine.hpp"
+#include "broker/inc/ListenKeyManager.hpp"
 #include "broker/inc/OrderTypes.hpp"
 #include "broker/inc/RateLimiter.hpp"
+#include "broker/inc/UserDataStreamClient.hpp"
+#include "broker/inc/WebSocketOrderClient.hpp"
+#include "exchange/inc/ExchangeInfoLoader.hpp"
 #include "harness/inc/SpscRing.hpp"
 #include "strategy/inc/TriangularOpportunity.hpp"
 
@@ -59,6 +63,10 @@ struct AttemptSummary
     int64_t                    realizedPnlUsdtTicks{ 0 };
     int64_t                    netEthInventoryLots{ 0 };
     int64_t                    netBtcInventoryLots{ 0 };
+    // Phase 7 — execution timing for ExecutionMetrics
+    uint64_t signalCaptureTimestampTicks{ 0u };   // from opportunity.captureTimestampTicks
+    uint64_t allLegsFilledTimestampTicks{ 0u };   // rdtsc after final submitMarketOrder
+    int64_t  predictedPnlBasisPoints{ 0 };        // from opportunity.netProfitBasisPoints
 };
 
 static_assert(std::is_trivially_copyable_v<AttemptSummary>,
@@ -75,7 +83,12 @@ public:
 
     OrderIoThread(const BinanceAuthenticator& authenticator,
                   KillSwitch&                  killSwitch,
-                  bool                         useTestnet);
+                  bool                         useTestnet,
+                  int                          restTimeoutMs = 0);
+
+    // Provide exchange filter data for lot-size validation (6.6).
+    // Call before start().  Safe to skip (uses compile-time defaults).
+    void setExchangeInfo(const arbitrage::exchange::ExchangeInfo& info) noexcept;
 
     // Called by the hot thread to queue a new trade signal.
     // Returns false if the ring is full or the kill switch is triggered.
@@ -85,6 +98,7 @@ public:
     [[nodiscard]] bool tryPopResult(AttemptSummary& summary) noexcept;
 
     // Pins the order I/O thread to coreIndex and begins processing.
+    // start() also attempts to connect the WebSocket order client.
     void start(int coreIndex) noexcept;
 
     // Drains the signal ring and waits for the thread to join.
@@ -100,10 +114,15 @@ private:
     const BinanceAuthenticator& authenticator_;
     KillSwitch&                  killSwitch_;
     bool                         useTestnet_;
+    int                          restTimeoutMs_{ 0 };
 
-    BinanceOrderRestClient orderClient_;
+    BinanceOrderRestClient orderClient_;    // REST fallback (always available)
+    WebSocketOrderClient   wsOrderClient_;  // WS primary (faster; may be unavailable)
+    ListenKeyManager       listenKeyManager_;  // UDS keep-alive
+    UserDataStreamClient   userDataStream_;    // push fill monitoring
     RateLimiter            rateLimiter_;
     LegRiskStateMachine    stateMachine_;
+    arbitrage::exchange::ExchangeInfo exchangeInfo_{};
 
     SignalRing signalRing_{};
     ResultRing resultRing_{};

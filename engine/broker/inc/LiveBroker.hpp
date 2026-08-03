@@ -29,10 +29,13 @@
 #include "book/inc/CrossRateSnapshot.hpp"
 #include "broker/inc/BinanceAuthenticator.hpp"
 #include "broker/inc/BinanceOrderRestClient.hpp"
+#include "broker/inc/BalanceChecker.hpp"
+#include "broker/inc/ExecutionMetrics.hpp"
 #include "broker/inc/KillSwitch.hpp"
 #include "broker/inc/OrderIoThread.hpp"
 #include "strategy/inc/TriangularOpportunity.hpp"
 
+#include <chrono>
 #include <cstdint>
 
 namespace arbitrage::broker {
@@ -43,7 +46,8 @@ class LiveBroker
 public:
     LiveBroker(const BinanceAuthenticator&   authenticator,
                const KillSwitch::RiskLimits& riskLimits,
-               bool                          useTestnet);
+               bool                          useTestnet,
+               int                           restTimeoutMs = 0);
 
     ~LiveBroker() noexcept;
 
@@ -79,7 +83,11 @@ public:
     [[nodiscard]] int64_t  realizedPnlUsdtTicks() const noexcept;
 
     // Direct access to the kill switch for signal-handler registration.
-    [[nodiscard]] KillSwitch& killSwitch() noexcept;
+    [[nodiscard]] KillSwitch&       killSwitch()       noexcept;
+    [[nodiscard]] const KillSwitch& killSwitch() const noexcept;
+
+    // Phase 7: execution quality metrics (latency + slippage).
+    [[nodiscard]] const ExecutionMetrics& executionMetrics() const noexcept;
 
 private:
     const BinanceAuthenticator& authenticator_;
@@ -88,14 +96,25 @@ private:
     // Kept separate from the order client inside OrderIoThread to avoid contention.
     BinanceOrderRestClient emergencyOrderClient_;
 
-    KillSwitch    killSwitch_;
-    OrderIoThread orderIoThread_;
+    KillSwitch     killSwitch_;
+    OrderIoThread  orderIoThread_;
+    BalanceChecker balanceChecker_;
+    ExecutionMetrics executionMetrics_;
 
     uint64_t totalTradesAttempted_{ 0u };
     uint64_t totalTradesCompleted_{ 0u };
     uint64_t totalTradesUnwound_{ 0u };
     uint64_t totalTradesAborted_{ 0u };
     int64_t  realizedPnlUsdtTicks_{ 0 };
+
+    // Trades-per-minute rate limiter (enforces KillSwitch::RiskLimits::maximumTradesPerMinute).
+    uint32_t maximumTradesPerMinute_{ 0u };
+    uint32_t tradesAttemptedThisMinute_{ 0u };
+    std::chrono::steady_clock::time_point minuteWindowStart_{};
+
+    // Aborted-position alert file: written when LegRiskStateMachine reaches Aborted.
+    // Opened once in start(), closed in stop().
+    int abortedAlertFd_{ -1 };
 };
 
 }  // namespace arbitrage::broker

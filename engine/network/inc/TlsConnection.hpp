@@ -47,6 +47,7 @@ class TlsConnection
     int   socketFd_{ -1 };          // POSIX file descriptor, -1 = not open
     void* sslContext_{ nullptr };   // SSL_CTX* — opaque to keep OpenSSL out of header
     void* ssl_{ nullptr };          // SSL*     — opaque
+    int   timeoutMs_{ 0 };          // SO_RCVTIMEO / SO_SNDTIMEO applied after connect
 
 public:
     TlsConnection()  = default;
@@ -54,6 +55,11 @@ public:
 
     TlsConnection(const TlsConnection&)            = delete;
     TlsConnection& operator=(const TlsConnection&) = delete;
+
+    // Set a read/write timeout applied to every subsequent SSL_read / SSL_write
+    // call.  Must be called before connect().  0 = no timeout (default).
+    // On timeout, receiveBytes returns -1 and sendBytes returns SendFailed.
+    void setTimeout(int timeoutMs) noexcept { timeoutMs_ = timeoutMs; }
 
     // -----------------------------------------------------------------------
     // connect — resolves hostname via getaddrinfo, creates a TCP socket,

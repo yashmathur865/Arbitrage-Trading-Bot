@@ -147,6 +147,15 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/broker/src/LegRiskStateMachine.cpp
     engine/broker/src/OrderIoThread.cpp
     engine/broker/src/LiveBroker.cpp
+    engine/broker/src/StartupSafety.cpp
+    engine/exchange/src/ExchangeInfoLoader.cpp
+    engine/config/src/EngineJsonConfig.cpp
+    engine/telemetry/src/TelemetryWriter.cpp
+    engine/broker/src/ListenKeyManager.cpp
+    engine/broker/src/UserDataStreamClient.cpp
+    engine/broker/src/WebSocketOrderClient.cpp
+    engine/broker/src/BalanceChecker.cpp
+    engine/broker/src/ExecutionMetrics.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -173,6 +182,8 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/StrategyUnitTests.cpp
     engine/validation/src/SimulationUnitTests.cpp
     engine/validation/src/BrokerUnitTests.cpp
+    engine/validation/src/Phase6UnitTests.cpp
+    engine/validation/src/Phase7UnitTests.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -254,6 +265,48 @@ target_link_libraries(live_validation PRIVATE
 target_compile_options(live_validation PRIVATE
     $<$<CONFIG:Release>:-O3 -march=native -DNDEBUG>
     $<$<CONFIG:Debug>:-g -O0>
+)
+
+# ---------------------------------------------------------------------------
+# Target: broker_integration_tests — Phase 6.8 live testnet REST tests.
+# Requires /tmp/binance_testnet_config.json.  All tests GTEST_SKIP when absent.
+# Run separately from engine_tests: ./build/broker_integration_tests
+# ---------------------------------------------------------------------------
+add_executable(broker_integration_tests
+    ${ARBITRAGE_ENGINE_SOURCES}
+    engine/validation/src/BrokerIntegrationTests.cpp
+)
+target_link_libraries(broker_integration_tests PRIVATE
+    arbitrage_base_options
+    GTest::gtest_main
+    OpenSSL::SSL
+    OpenSSL::Crypto
+    simdjson
+    Threads::Threads
+)
+target_compile_options(broker_integration_tests PRIVATE
+    $<$<CONFIG:Debug>:-g -O0>
+)
+
+# ---------------------------------------------------------------------------
+# Target: websocket_integration_tests — Phase 7.7 WS API + UDS live tests.
+# Requires /tmp/binance_testnet_config.json.  All tests GTEST_SKIP when absent.
+# Run separately: ./build/websocket_integration_tests
+# ---------------------------------------------------------------------------
+add_executable(websocket_integration_tests
+    ${ARBITRAGE_ENGINE_SOURCES}
+    engine/validation/src/WebSocketIntegrationTests.cpp
+)
+target_link_libraries(websocket_integration_tests PRIVATE
+    arbitrage_base_options
+    GTest::gtest_main
+    OpenSSL::SSL
+    OpenSSL::Crypto
+    simdjson
+    Threads::Threads
+)
+target_compile_options(websocket_integration_tests PRIVATE
+    $<$<Config:Debug>:-g -O0>
 )
 
 # ---------------------------------------------------------------------------
