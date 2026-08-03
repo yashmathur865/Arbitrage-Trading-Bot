@@ -138,6 +138,8 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/strategy/src/DepthAwareSizer.cpp
     engine/strategy/src/StrategyEngine.cpp
     engine/simulation/src/FillSimulator.cpp
+    engine/simulation/src/PnLTracker.cpp
+    engine/simulation/src/SimulationEngine.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -335,5 +337,31 @@ target_compile_options(strategy_validation PRIVATE
 )
 if(isIpoSupported)
     set_property(TARGET strategy_validation
+                 PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+endif()
+
+# ---------------------------------------------------------------------------
+# Target: simulation_validation  (standalone Phase 4 offline simulation)
+#
+# Replays a recorded .bin file through the honest fill simulator and verifies
+# determinism + throughput.  Offline — does not require a network connection.
+# ---------------------------------------------------------------------------
+add_executable(simulation_validation
+    engine/validation/src/SimulationValidation.cpp
+    ${ARBITRAGE_ENGINE_SOURCES}
+)
+target_link_libraries(simulation_validation PRIVATE
+    arbitrage_engine_options
+    OpenSSL::SSL
+    OpenSSL::Crypto
+    simdjson
+    Threads::Threads
+)
+target_compile_options(simulation_validation PRIVATE
+    $<$<CONFIG:Release>:-O3 -march=native -DNDEBUG>
+    $<$<CONFIG:Debug>:-g -O0>
+)
+if(isIpoSupported)
+    set_property(TARGET simulation_validation
                  PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 endif()

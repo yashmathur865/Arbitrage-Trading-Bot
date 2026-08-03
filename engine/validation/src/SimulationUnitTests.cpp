@@ -319,3 +319,283 @@ TEST(FillSimulator, PartialLiquidity_NotionalCappedAtFillTimeDepth)
         << "some notional must be filled (capacity > 0)";
 }
 
+// ===========================================================================
+// Sub-Phase 4.4 — PnLTracker
+// ===========================================================================
+
+#include "simulation/inc/PnLTracker.hpp"
+
+// Build a synthetic Filled fill with the given netPnlBasisPoints.
+static SimulatedTriangularFill makeFilledFill(int64_t netPnlBps,
+                                               int64_t notionalTicks = 10'000LL) noexcept
+{
+    SimulatedTriangularFill fill{};
+    fill.status            = FillStatus::Filled;
+    fill.direction         = TradeDirection::AToB;
+    fill.notionalUsdtTicks = notionalTicks;
+    fill.netPnlBasisPoints = netPnlBps;
+    // netPnlUsdtTicks ≈ netPnlBps × notional / 10000
+    fill.netPnlUsdtTicks   = netPnlBps * notionalTicks / 10'000LL;
+    return fill;
+}
+
+static SimulatedTriangularFill makeMissedFill() noexcept
+{
+    SimulatedTriangularFill fill{};
+    fill.status = FillStatus::Missed;
+    return fill;
+}
+
+TEST(PnLTracker, EmptyTrackerHasZeroStats)
+{
+    PnLTracker tracker;
+    EXPECT_EQ(tracker.totalFills(),   0u);
+    EXPECT_EQ(tracker.totalWins(),    0u);
+    EXPECT_EQ(tracker.totalLosses(),  0u);
+    EXPECT_EQ(tracker.totalMissed(),  0u);
+    EXPECT_EQ(tracker.cumulativePnlUsdtTicks(),   0LL);
+    EXPECT_EQ(tracker.maximumDrawdownUsdtTicks(),  0LL);
+    EXPECT_EQ(tracker.bestFillNetBasisPoints(),    0LL);
+    EXPECT_EQ(tracker.worstFillNetBasisPoints(),   0LL);
+}
+
+TEST(PnLTracker, MissedFillIncrementsOnlyTotalMissed)
+{
+    PnLTracker tracker;
+    tracker.recordFill(makeMissedFill());
+
+    EXPECT_EQ(tracker.totalFills(),  0u);
+    EXPECT_EQ(tracker.totalMissed(), 1u);
+    EXPECT_EQ(tracker.totalWins(),   0u);
+    EXPECT_EQ(tracker.totalLosses(), 0u);
+    EXPECT_EQ(tracker.cumulativePnlUsdtTicks(), 0LL);
+}
+
+TEST(PnLTracker, TwoWinsOneLoss_CountsCorrect)
+{
+    PnLTracker tracker;
+    tracker.recordFill(makeFilledFill(+10LL));
+    tracker.recordFill(makeFilledFill(+5LL));
+    tracker.recordFill(makeFilledFill(-3LL));
+
+    EXPECT_EQ(tracker.totalFills(),  3u);
+    EXPECT_EQ(tracker.totalWins(),   2u);
+    EXPECT_EQ(tracker.totalLosses(), 1u);
+    EXPECT_EQ(tracker.totalMissed(), 0u);
+}
+
+TEST(PnLTracker, BestAndWorstFillPinned)
+{
+    PnLTracker tracker;
+    tracker.recordFill(makeFilledFill(+10LL));
+    tracker.recordFill(makeFilledFill(-5LL));
+    tracker.recordFill(makeFilledFill(+3LL));
+
+    EXPECT_EQ(tracker.bestFillNetBasisPoints(),  +10LL);
+    EXPECT_EQ(tracker.worstFillNetBasisPoints(), -5LL);
+}
+
+TEST(PnLTracker, AllLosses_BestIsLeastBadLoss)
+{
+    // All fills are losses.  Without the first-fill initialization, bestFill
+    // would incorrectly stay at 0 (the initialized value) instead of -5.
+    PnLTracker tracker;
+    tracker.recordFill(makeFilledFill(-15LL));
+    tracker.recordFill(makeFilledFill(-20LL));
+    tracker.recordFill(makeFilledFill(-5LL));
+
+    EXPECT_EQ(tracker.bestFillNetBasisPoints(),  -5LL)   // least bad loss
+        << "best fill among all-losses must be the least negative";
+    EXPECT_EQ(tracker.worstFillNetBasisPoints(), -20LL)  // worst loss
+        << "worst fill must be the most negative";
+}
+
+TEST(PnLTracker, AllWins_WorstIsLeastGoodWin)
+{
+    // All fills are profitable.  Without the first-fill initialization, worstFill
+    // would incorrectly stay at 0 instead of the least profitable win.
+    PnLTracker tracker;
+    tracker.recordFill(makeFilledFill(+10LL));
+    tracker.recordFill(makeFilledFill(+25LL));
+    tracker.recordFill(makeFilledFill(+12LL));
+
+    EXPECT_EQ(tracker.bestFillNetBasisPoints(),  +25LL)  // best win
+        << "best fill must be the highest positive";
+    EXPECT_EQ(tracker.worstFillNetBasisPoints(), +10LL)  // least good win
+        << "worst fill among all-wins must be the least positive (not 0)";
+}
+
+TEST(PnLTracker, CumulativePnlIsCorrect)
+{
+    // 3 fills: +100 ticks, -50 ticks, +30 ticks → net = +80 ticks.
+    // Using notional = 10000 and matching netPnlUsdtTicks directly:
+    PnLTracker tracker;
+
+    SimulatedTriangularFill a = makeFilledFill(+10LL, 10'000LL);
+    a.netPnlUsdtTicks = +100LL;
+    SimulatedTriangularFill b = makeFilledFill(-5LL, 10'000LL);
+    b.netPnlUsdtTicks = -50LL;
+    SimulatedTriangularFill c = makeFilledFill(+3LL, 10'000LL);
+    c.netPnlUsdtTicks = +30LL;
+
+    tracker.recordFill(a);
+    tracker.recordFill(b);
+    tracker.recordFill(c);
+
+    EXPECT_EQ(tracker.cumulativePnlUsdtTicks(), +80LL);
+}
+
+TEST(PnLTracker, DrawdownComputedCorrectly)
+{
+    // Sequence: +100 ticks, -200 ticks, +50 ticks.
+    // After +100: peak = 100, cumul = 100, drawdown = 0.
+    // After -200: peak = 100, cumul = -100, drawdown = 200 → maxDrawdown = 200.
+    // After +50:  peak = 100, cumul = -50,  drawdown = 150 → maxDrawdown stays 200.
+    PnLTracker tracker;
+
+    SimulatedTriangularFill w  = makeFilledFill(+10LL, 10'000LL);
+    w.netPnlUsdtTicks  = +100LL;
+    SimulatedTriangularFill l  = makeFilledFill(-20LL, 10'000LL);
+    l.netPnlUsdtTicks  = -200LL;
+    SimulatedTriangularFill w2 = makeFilledFill(+5LL, 10'000LL);
+    w2.netPnlUsdtTicks = +50LL;
+
+    tracker.recordFill(w);
+    tracker.recordFill(l);
+    tracker.recordFill(w2);
+
+    EXPECT_EQ(tracker.maximumDrawdownUsdtTicks(), 200LL);
+    EXPECT_EQ(tracker.cumulativePnlUsdtTicks(), -50LL);
+}
+
+TEST(PnLTracker, ResetZeroesAllCounters)
+{
+    PnLTracker tracker;
+    tracker.recordFill(makeFilledFill(+10LL));
+    tracker.recordFill(makeMissedFill());
+
+    tracker.reset();
+
+    EXPECT_EQ(tracker.totalFills(),  0u);
+    EXPECT_EQ(tracker.totalMissed(), 0u);
+    EXPECT_EQ(tracker.cumulativePnlUsdtTicks(), 0LL);
+    EXPECT_EQ(tracker.maximumDrawdownUsdtTicks(), 0LL);
+}
+
+// ===========================================================================
+// Sub-Phase 4.5 — SimulationEngine (using temp bin files from BookUnitTests)
+// ===========================================================================
+
+#include "simulation/inc/SimulationEngine.hpp"
+#include "harness/inc/RawMessageRecord.hpp"
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+// Reuse the record-writing helper from BookUnitTests.
+static std::string writeSimTempBinFile(
+    const std::vector<arbitrage::harness::RawMessageRecord>& records,
+    const char* filePath) noexcept
+{
+    std::FILE* file = std::fopen(filePath, "wb");
+    if (file == nullptr)
+        return {};
+    for (const auto& record : records)
+        std::fwrite(&record, sizeof(record), 1u, file);
+    std::fclose(file);
+    return std::string{ filePath };
+}
+
+static arbitrage::harness::RawMessageRecord makeSimBtcUsdtRecord(
+    uint64_t firstUpdateId, uint64_t finalUpdateId) noexcept
+{
+    arbitrage::harness::RawMessageRecord record{};
+    char buffer[512];
+    const int written = std::snprintf(buffer, sizeof(buffer),
+        R"({"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","E":1753286400000,"s":"BTCUSDT","U":%llu,"u":%llu,"b":[["50000.00","1.00000"]],"a":[]}})",
+        static_cast<unsigned long long>(firstUpdateId),
+        static_cast<unsigned long long>(finalUpdateId));
+    if (written > 0 &&
+        static_cast<std::size_t>(written) <
+            arbitrage::harness::RawMessageRecord::kMaximumRawMessageBytes)
+    {
+        record.messageLengthBytes = static_cast<uint32_t>(written);
+        std::memcpy(record.rawMessageBytes, buffer,
+                    static_cast<std::size_t>(written));
+    }
+    return record;
+}
+
+TEST(SimulationEngine, EmptyFileReturnsZeroResult)
+{
+    const char* filePath = "/tmp/simulation_engine_empty_test.bin";
+    {
+        std::FILE* file = std::fopen(filePath, "wb");
+        ASSERT_NE(file, nullptr);
+        std::fclose(file);
+    }
+
+    SimulationEngine engine;
+    const auto result = engine.simulate(filePath);
+    std::remove(filePath);
+
+    EXPECT_EQ(result.totalFramesReplayed,  0u);
+    EXPECT_EQ(result.totalSignalsDetected, 0u);
+    EXPECT_EQ(result.totalFillsAttempted,  0u);
+    EXPECT_EQ(result.cumulativePnlUsdtTicks, 0LL);
+}
+
+TEST(SimulationEngine, MissingFileReturnsZeroResult)
+{
+    SimulationEngine engine;
+    const auto result =
+        engine.simulate("/tmp/simulation_engine_nonexistent_xyzzy_test.bin");
+
+    EXPECT_EQ(result.totalFramesReplayed, 0u);
+    EXPECT_EQ(result.cumulativePnlUsdtTicks, 0LL);
+}
+
+TEST(SimulationEngine, ConsecutiveFramesAreReplayed)
+{
+    const char* filePath = "/tmp/simulation_engine_frames_test.bin";
+
+    std::vector<arbitrage::harness::RawMessageRecord> records;
+    for (uint64_t recordIndex = 0u; recordIndex < 5u; ++recordIndex)
+    {
+        const uint64_t firstId = recordIndex * 5u + 1u;
+        records.push_back(makeSimBtcUsdtRecord(firstId, firstId + 4u));
+    }
+    ASSERT_FALSE(writeSimTempBinFile(records, filePath).empty());
+
+    SimulationEngine engine;
+    const auto result = engine.simulate(filePath);
+    std::remove(filePath);
+
+    EXPECT_EQ(result.totalFramesReplayed, 5u);
+    // No opportunities expected with simple BTCUSDT-only updates.
+    EXPECT_EQ(result.totalSignalsDetected, 0u);
+}
+
+TEST(SimulationEngine, TwoReplaysProduceDeterministicResults)
+{
+    const char* filePath = "/tmp/simulation_engine_determinism_test.bin";
+
+    std::vector<arbitrage::harness::RawMessageRecord> records;
+    records.push_back(makeSimBtcUsdtRecord(1u, 5u));
+    records.push_back(makeSimBtcUsdtRecord(6u, 10u));
+    records.push_back(makeSimBtcUsdtRecord(11u, 15u));
+
+    ASSERT_FALSE(writeSimTempBinFile(records, filePath).empty());
+
+    SimulationEngine engine;
+    const auto firstResult  = engine.simulate(filePath);
+    const auto secondResult = engine.simulate(filePath);
+    std::remove(filePath);
+
+    EXPECT_EQ(firstResult.totalFramesReplayed,     secondResult.totalFramesReplayed);
+    EXPECT_EQ(firstResult.cumulativePnlUsdtTicks,  secondResult.cumulativePnlUsdtTicks);
+    EXPECT_EQ(firstResult.finalBtcUsdtChecksum,    secondResult.finalBtcUsdtChecksum);
+    EXPECT_EQ(firstResult.finalEthUsdtChecksum,    secondResult.finalEthUsdtChecksum);
+    EXPECT_EQ(firstResult.finalEthBtcChecksum,     secondResult.finalEthBtcChecksum);
+}
+
