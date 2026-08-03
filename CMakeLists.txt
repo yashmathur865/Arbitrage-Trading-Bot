@@ -140,6 +140,7 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/simulation/src/FillSimulator.cpp
     engine/simulation/src/PnLTracker.cpp
     engine/simulation/src/SimulationEngine.cpp
+    engine/broker/src/BinanceAuthenticator.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -165,6 +166,7 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/BookUnitTests.cpp
     engine/validation/src/StrategyUnitTests.cpp
     engine/validation/src/SimulationUnitTests.cpp
+    engine/validation/src/BrokerUnitTests.cpp
 )
 
 # ---------------------------------------------------------------------------
