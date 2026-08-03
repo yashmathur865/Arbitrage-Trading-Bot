@@ -13,6 +13,7 @@
 
 #include "core/inc/HotThread.hpp"
 #include "core/inc/IoThread.hpp"
+#include "strategy/inc/TriangularOpportunity.hpp"
 
 #include <memory>
 #include <string>
@@ -66,6 +67,11 @@ public:
     [[nodiscard]] uint64_t totalDroppedFrames()                 const noexcept;
     [[nodiscard]] uint64_t totalUpdatesConsumed()               const noexcept;
     [[nodiscard]] uint64_t totalSynchronizedUpdatesApplied()    const noexcept;
+    [[nodiscard]] uint64_t totalOpportunitiesDetected()          const noexcept;
+    [[nodiscard]] uint64_t totalOpportunitiesDirectionA()        const noexcept;
+    [[nodiscard]] uint64_t totalOpportunitiesDirectionB()        const noexcept;
+    [[nodiscard]] int64_t  maximumNetProfitBasisPoints()         const noexcept;
+    [[nodiscard]] int64_t  totalNetProfitBasisPoints()           const noexcept;
 
     // Latency snapshots captured inside stop() while thread TLS is still valid.
     // Do NOT call the histogram .p50() etc. directly after stop() — the recording
@@ -81,6 +87,11 @@ public:
     [[nodiscard]] LatencySnapshot ioToHotSnapshot()         const noexcept;
     [[nodiscard]] LatencySnapshot ringToBookSnapshot()      const noexcept;
     [[nodiscard]] LatencySnapshot bookApplySnapshot()       const noexcept;
+    [[nodiscard]] LatencySnapshot strategyEvalSnapshot()    const noexcept;
+
+    // Most recent profitable signal detected by the strategy engine.
+    // Valid only after stop() returns.
+    [[nodiscard]] arbitrage::strategy::TriangularOpportunity lastOpportunity() const noexcept;
 
     // Most recent top-of-book across all three symbols.
     // Valid only after stop() returns.
@@ -105,6 +116,7 @@ private:
     mutable LatencySnapshot   ioToHotSnapshot_;
     mutable LatencySnapshot   ringToBookSnapshot_;
     mutable LatencySnapshot   bookApplySnapshot_;
+    mutable LatencySnapshot   strategyEvalSnapshot_;
 
     void printSummary() const noexcept;
 };

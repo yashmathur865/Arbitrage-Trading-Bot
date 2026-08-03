@@ -175,6 +175,10 @@ void Engine::printSummary() const noexcept
         bookApplySnapshot_.p99Nanoseconds  = hotThread_->finalBookApplyP99Ns_;
         bookApplySnapshot_.p999Nanoseconds = hotThread_->finalBookApplyP999Ns_;
 
+        strategyEvalSnapshot_.p50Nanoseconds  = hotThread_->finalStrategyEvalP50Ns_;
+        strategyEvalSnapshot_.p99Nanoseconds  = hotThread_->finalStrategyEvalP99Ns_;
+        strategyEvalSnapshot_.p999Nanoseconds = hotThread_->finalStrategyEvalP999Ns_;
+
         std::printf("  Ring \u2192 book latency:\n");
         std::printf("    p50:   %6lld ns\n",  static_cast<long long>(ringToBookSnapshot_.p50Nanoseconds));
         std::printf("    p99:   %6lld ns\n",  static_cast<long long>(ringToBookSnapshot_.p99Nanoseconds));
@@ -183,6 +187,12 @@ void Engine::printSummary() const noexcept
         std::printf("    p50:   %6lld ns\n",  static_cast<long long>(bookApplySnapshot_.p50Nanoseconds));
         std::printf("    p99:   %6lld ns\n",  static_cast<long long>(bookApplySnapshot_.p99Nanoseconds));
         std::printf("    p99.9: %6lld ns\n",  static_cast<long long>(bookApplySnapshot_.p999Nanoseconds));
+        std::printf("  Strategy eval latency:\n");
+        std::printf("    p50:   %6lld ns\n",  static_cast<long long>(strategyEvalSnapshot_.p50Nanoseconds));
+        std::printf("    p99:   %6lld ns\n",  static_cast<long long>(strategyEvalSnapshot_.p99Nanoseconds));
+        std::printf("    p99.9: %6lld ns\n",  static_cast<long long>(strategyEvalSnapshot_.p999Nanoseconds));
+        std::printf("  Opportunities detected:     %llu\n",
+                    static_cast<unsigned long long>(hotThread_->totalOpportunitiesDetected()));
     }
 
     std::puts("==========================");
@@ -198,12 +208,23 @@ uint64_t Engine::totalReconnects()                const noexcept { return ioThre
 uint64_t Engine::totalDroppedFrames()             const noexcept { return ioThread_  ? ioThread_->totalDroppedFrames()                   : 0u; }
 uint64_t Engine::totalUpdatesConsumed()           const noexcept { return hotThread_ ? hotThread_->totalUpdatesApplied()                 : 0u; }
 uint64_t Engine::totalSynchronizedUpdatesApplied()const noexcept { return hotThread_ ? hotThread_->totalSynchronizedUpdatesApplied()     : 0u; }
+uint64_t Engine::totalOpportunitiesDetected()      const noexcept { return hotThread_ ? hotThread_->totalOpportunitiesDetected()           : 0u; }
+uint64_t Engine::totalOpportunitiesDirectionA()    const noexcept { return hotThread_ ? hotThread_->totalOpportunitiesDirectionA()         : 0u; }
+uint64_t Engine::totalOpportunitiesDirectionB()    const noexcept { return hotThread_ ? hotThread_->totalOpportunitiesDirectionB()         : 0u; }
+int64_t  Engine::maximumNetProfitBasisPoints()     const noexcept { return hotThread_ ? hotThread_->maximumNetProfitBasisPoints()          : 0;  }
+int64_t  Engine::totalNetProfitBasisPoints()       const noexcept { return hotThread_ ? hotThread_->totalNetProfitBasisPoints()            : 0;  }
 
 Engine::LatencySnapshot Engine::receiveToRingSnapshot() const noexcept { return receiveToRingSnapshot_; }
 Engine::LatencySnapshot Engine::parseSnapshot()          const noexcept { return parseSnapshot_;         }
 Engine::LatencySnapshot Engine::ioToHotSnapshot()        const noexcept { return ioToHotSnapshot_;       }
 Engine::LatencySnapshot Engine::ringToBookSnapshot()     const noexcept { return ringToBookSnapshot_;    }
 Engine::LatencySnapshot Engine::bookApplySnapshot()      const noexcept { return bookApplySnapshot_;     }
+Engine::LatencySnapshot Engine::strategyEvalSnapshot()   const noexcept { return strategyEvalSnapshot_;  }
+
+arbitrage::strategy::TriangularOpportunity Engine::lastOpportunity() const noexcept
+{
+    return hotThread_ ? hotThread_->lastOpportunity() : arbitrage::strategy::TriangularOpportunity{};
+}
 
 arbitrage::book::CrossRateSnapshot Engine::latestCrossRateSnapshot() const noexcept
 {

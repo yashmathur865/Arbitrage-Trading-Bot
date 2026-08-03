@@ -86,9 +86,30 @@ void HotThread::hotThreadLoop() noexcept
                 convertToNanoseconds(hotReceiptTimestamp, bookApplyEnd));
 
             // ---------------------------------------------------------------
-            // 3. Capture top-of-book snapshot for the strategy layer (Phase C).
+            // 3. Capture top-of-book snapshot and run the strategy signal check.
             // ---------------------------------------------------------------
             latestSnapshot_ = captureFromBook(book_);
+
+            const CpuTimestamp strategyEvalStart = readCurrentTimestamp();
+            const arbitrage::strategy::TriangularOpportunity opportunity =
+                strategyEngine_.evaluate(latestSnapshot_);
+            const CpuTimestamp strategyEvalEnd = readCurrentTimestamp();
+            strategyEvalHistogram_.recordSample(
+                convertToNanoseconds(strategyEvalStart, strategyEvalEnd));
+
+            if (opportunity.isProfitable())
+            {
+                ++totalOpportunitiesDetected_;
+                if (opportunity.direction == arbitrage::strategy::TradeDirection::AToB)
+                    ++totalOpportunitiesDirectionA_;
+                else
+                    ++totalOpportunitiesDirectionB_;
+
+                if (opportunity.netProfitBasisPoints > maximumNetProfitBasisPoints_)
+                    maximumNetProfitBasisPoints_ = opportunity.netProfitBasisPoints;
+                totalNetProfitBasisPoints_ += opportunity.netProfitBasisPoints;
+                lastOpportunity_ = opportunity;
+            }
 
             // ---------------------------------------------------------------
             // 4. Bookkeeping.
@@ -119,12 +140,15 @@ void HotThread::hotThreadLoop() noexcept
     // Capture histogram snapshots BEFORE the thread exits and TLS is freed.
     // Engine::printSummary() reads these public members after join().
     // -----------------------------------------------------------------------
-    finalRingToBookP50Ns_  = ringToBookHistogram_.p50().nanoseconds;
-    finalRingToBookP99Ns_  = ringToBookHistogram_.p99().nanoseconds;
-    finalRingToBookP999Ns_ = ringToBookHistogram_.p999().nanoseconds;
-    finalBookApplyP50Ns_   = bookUpdateHistogram_.p50().nanoseconds;
-    finalBookApplyP99Ns_   = bookUpdateHistogram_.p99().nanoseconds;
-    finalBookApplyP999Ns_  = bookUpdateHistogram_.p999().nanoseconds;
+    finalRingToBookP50Ns_   = ringToBookHistogram_.p50().nanoseconds;
+    finalRingToBookP99Ns_   = ringToBookHistogram_.p99().nanoseconds;
+    finalRingToBookP999Ns_  = ringToBookHistogram_.p999().nanoseconds;
+    finalBookApplyP50Ns_    = bookUpdateHistogram_.p50().nanoseconds;
+    finalBookApplyP99Ns_    = bookUpdateHistogram_.p99().nanoseconds;
+    finalBookApplyP999Ns_   = bookUpdateHistogram_.p999().nanoseconds;
+    finalStrategyEvalP50Ns_ = strategyEvalHistogram_.p50().nanoseconds;
+    finalStrategyEvalP99Ns_ = strategyEvalHistogram_.p99().nanoseconds;
+    finalStrategyEvalP999Ns_= strategyEvalHistogram_.p999().nanoseconds;
 }
 
 // ---------------------------------------------------------------------------
@@ -151,12 +175,25 @@ uint64_t HotThread::totalSynchronizedUpdatesApplied() const noexcept
     return totalSynchronizedUpdatesApplied_;
 }
 
+uint64_t HotThread::totalOpportunitiesDetected()  const noexcept { return totalOpportunitiesDetected_;  }
+uint64_t HotThread::totalOpportunitiesDirectionA() const noexcept { return totalOpportunitiesDirectionA_; }
+uint64_t HotThread::totalOpportunitiesDirectionB() const noexcept { return totalOpportunitiesDirectionB_; }
+int64_t  HotThread::maximumNetProfitBasisPoints()  const noexcept { return maximumNetProfitBasisPoints_;  }
+int64_t  HotThread::totalNetProfitBasisPoints()    const noexcept { return totalNetProfitBasisPoints_;    }
+
+const LatencyHistogram& HotThread::strategyEvalHistogram() const noexcept
+{
+    return strategyEvalHistogram_;
+}
+
+arbitrage::strategy::TriangularOpportunity HotThread::lastOpportunity() const noexcept
+{
+    return lastOpportunity_;
+}
+
 CrossRateSnapshot HotThread::latestSnapshot() const noexcept
 {
-    // Safe only after stop() returns (hot thread joined).  The join()
-    // provides the necessary happens-before guarantee.  In Phase C, when a
-    // strategy thread needs the snapshot concurrently, it must be delivered
-    // via an SPSC ring or double-buffer with an atomic version counter.
+    // Safe only after stop() returns (hot thread joined).
     return latestSnapshot_;
 }
 

@@ -64,4 +64,15 @@ static_assert(kMinimumProfitableRatio == 1'003'000'000LL,
 static_assert(kCrossRatePrecision <= 900'000'000'000'000LL,
     "kCrossRatePrecision is too large: ratio × 10,000 would overflow int64_t");
 
+// Pre-computed fee threshold excess — avoids a multiply/divide on every hot-path tick.
+//   = kCrossRatePrecision × kThreeLegFeeBasisPoints / 10000
+//   = 10^9 × 30 / 10000
+//   = 3,000,000
+// Used in StrategyEngine::evaluate() and Phase 4 FillSimulator::simulate().
+inline constexpr int64_t kFeeThresholdExcess =
+    kCrossRatePrecision * kThreeLegFeeBasisPoints / 10'000LL;
+
+static_assert(kFeeThresholdExcess == 3'000'000LL,
+    "kFeeThresholdExcess must equal exactly 3,000,000");
+
 }  // namespace arbitrage::strategy

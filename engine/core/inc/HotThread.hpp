@@ -18,6 +18,8 @@
 #include "book/inc/CrossRateSnapshot.hpp"
 #include "exchange/inc/BinanceTypes.hpp"
 #include "harness/Harness.hpp"
+#include "strategy/inc/StrategyEngine.hpp"
+#include "strategy/inc/TriangularOpportunity.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -55,14 +57,30 @@ public:
     [[nodiscard]] const arbitrage::harness::LatencyHistogram&
         bookUpdateHistogram() const noexcept;
 
+    // Latency of the strategy evaluate() call only.
+    [[nodiscard]] const arbitrage::harness::LatencyHistogram&
+        strategyEvalHistogram() const noexcept;
+
     // Total DepthUpdates popped from the ring (synchronized + unsynchronized).
     [[nodiscard]] uint64_t totalUpdatesApplied() const noexcept;
 
     // Subset of totalUpdatesApplied() where isSynchronized == 1.
     [[nodiscard]] uint64_t totalSynchronizedUpdatesApplied() const noexcept;
 
+    // Total ticks on which evaluate() returned isProfitable() == true.
+    [[nodiscard]] uint64_t totalOpportunitiesDetected()  const noexcept;
+    [[nodiscard]] uint64_t totalOpportunitiesDirectionA() const noexcept;
+    [[nodiscard]] uint64_t totalOpportunitiesDirectionB() const noexcept;
+    [[nodiscard]] int64_t  maximumNetProfitBasisPoints()  const noexcept;
+    [[nodiscard]] int64_t  totalNetProfitBasisPoints()    const noexcept;
+
+    // Most recent profitable signal; zero-initialized until the first opportunity.
+    // Valid only after stop() returns.
+    [[nodiscard]] arbitrage::strategy::TriangularOpportunity lastOpportunity() const noexcept;
+
     // Most recent CrossRateSnapshot — set after every book apply.
     // Contains zeros until the first synchronized update is applied.
+    // Valid only after stop() returns.
     [[nodiscard]] arbitrage::book::CrossRateSnapshot latestSnapshot() const noexcept;
 
     // -----------------------------------------------------------------------
@@ -75,6 +93,9 @@ public:
     int64_t finalBookApplyP50Ns_{ 0 };
     int64_t finalBookApplyP99Ns_{ 0 };
     int64_t finalBookApplyP999Ns_{ 0 };
+    int64_t finalStrategyEvalP50Ns_{ 0 };
+    int64_t finalStrategyEvalP99Ns_{ 0 };
+    int64_t finalStrategyEvalP999Ns_{ 0 };
 
 private:
     HotRing& hotRing_;
@@ -90,12 +111,22 @@ private:
     // Histograms: TLS-backed, recorded on the hot thread.
     arbitrage::harness::LatencyHistogram ringToBookHistogram_{ "hot_ring_to_book" };
     arbitrage::harness::LatencyHistogram bookUpdateHistogram_{ "hot_book_apply"   };
+    arbitrage::harness::LatencyHistogram strategyEvalHistogram_{ "hot_strategy_eval" };
 
-    // Counters and latest snapshot — written only by the hot thread;
+    // Strategy engine — stateless; held as a value member for future state.
+    arbitrage::strategy::StrategyEngine strategyEngine_;
+
+    // Counters and latest data — written only by the hot thread;
     // read by the control thread only after join().
-    alignas(64) uint64_t                      totalUpdatesApplied_{ 0u };
-    uint64_t                                  totalSynchronizedUpdatesApplied_{ 0u };
-    arbitrage::book::CrossRateSnapshot        latestSnapshot_{};
+    alignas(64) uint64_t                             totalUpdatesApplied_{ 0u };
+    uint64_t                                         totalSynchronizedUpdatesApplied_{ 0u };
+    uint64_t                                         totalOpportunitiesDetected_{ 0u };
+    uint64_t                                         totalOpportunitiesDirectionA_{ 0u };
+    uint64_t                                         totalOpportunitiesDirectionB_{ 0u };
+    int64_t                                          maximumNetProfitBasisPoints_{ 0 };
+    int64_t                                          totalNetProfitBasisPoints_{ 0 };
+    arbitrage::book::CrossRateSnapshot               latestSnapshot_{};
+    arbitrage::strategy::TriangularOpportunity       lastOpportunity_{};
 
     void hotThreadLoop() noexcept;
 };

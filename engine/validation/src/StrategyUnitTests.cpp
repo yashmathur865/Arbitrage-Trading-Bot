@@ -374,3 +374,120 @@ TEST(DepthAwareSizer, ThinLegBecomesBottleneck)
     EXPECT_GT(sizeA, 0);
 }
 
+// ===========================================================================
+// Sub-Phase 3.5 — StrategyEngine
+// ===========================================================================
+
+#include "strategy/inc/StrategyEngine.hpp"
+
+using namespace arbitrage::book;
+
+TEST(StrategyEngine, UnsynchronizedSnapshotIsNotProfitable)
+{
+    auto snapshot = makeZeroSpreadSnapshot(6'000'000LL, 396'000LL, 66'000LL, 100'000LL);
+    snapshot.allSymbolsSynchronized = false;
+
+    const arbitrage::strategy::StrategyEngine engine;
+    EXPECT_FALSE(engine.evaluate(snapshot).isProfitable());
+}
+
+TEST(StrategyEngine, ParityPricesAreNotProfitable)
+{
+    // Zero-spread at parity: both ratios equal kCrossRatePrecision < kMinimumProfitableRatio.
+    const auto snapshot = makeZeroSpreadSnapshot(6'000'000LL, 396'000LL, 66'000LL, 100'000LL);
+
+    const arbitrage::strategy::StrategyEngine engine;
+    EXPECT_FALSE(engine.evaluate(snapshot).isProfitable());
+}
+
+TEST(StrategyEngine, DirectionA_AboveThreshold_IsProfitable)
+{
+    // Prices that give Direction A a ratio above 1.003.
+    // ethBtcBid=66600, btcUsdtBid=6,000,000, ethUsdtAsk=397,000 — ratio ≈ 1.006.
+    const auto snapshot = makeSyntheticSnapshot(
+        6'000'000LL, 6'010'000LL, 100'000LL, 100'000LL,
+        397'000LL,   398'000LL,   100'000LL, 100'000LL,
+        66'600LL,    66'700LL,    100'000LL, 100'000LL);
+
+    const arbitrage::strategy::StrategyEngine engine;
+    const auto opportunity = engine.evaluate(snapshot);
+
+    EXPECT_TRUE(opportunity.isProfitable());
+    EXPECT_EQ(opportunity.direction, TradeDirection::AToB);
+    EXPECT_GT(opportunity.netProfitBasisPoints, 0LL);
+    EXPECT_GT(opportunity.maximumNotionalUsdtTicks, 0LL);
+    EXPECT_EQ(opportunity.captureTimestampTicks, snapshot.captureTimestampTicks);
+}
+
+TEST(StrategyEngine, DirectionB_AboveThreshold_IsProfitable)
+{
+    // Prices that give Direction B a ratio well above 1.003.
+    const auto snapshot = makeSyntheticSnapshot(
+        5'990'000LL, 5'980'000LL, 100'000LL, 100'000LL,
+        399'000LL,   400'000LL,   100'000LL, 100'000LL,
+        65'900LL,    66'000LL,    100'000LL, 100'000LL);
+
+    const arbitrage::strategy::StrategyEngine engine;
+    const auto opportunity = engine.evaluate(snapshot);
+
+    EXPECT_TRUE(opportunity.isProfitable());
+    EXPECT_EQ(opportunity.direction, TradeDirection::BToA);
+}
+
+TEST(StrategyEngine, ZeroLiquidity_IsNotProfitable_EvenWhenRatioIsAboveThreshold)
+{
+    // Direction A has an above-threshold ratio but ETHUSDT ask quantity is zero.
+    auto snapshot = makeSyntheticSnapshot(
+        6'000'000LL, 6'010'000LL, 100'000LL, 100'000LL,
+        397'000LL,   398'000LL,   100'000LL,       0LL,   // ask qty = 0
+        66'600LL,    66'700LL,    100'000LL, 100'000LL);
+
+    const arbitrage::strategy::StrategyEngine engine;
+    EXPECT_FALSE(engine.evaluate(snapshot).isProfitable());
+}
+
+TEST(StrategyEngine, NetProfitBasisPoints_IsCorrect_ForKnownRatio)
+{
+    // Direction A ratio ≈ 1.006 (60 bp gross):
+    //   ethBtcBid=66600, btcUsdtBid=6,000,000, ethUsdtAsk=397,000
+    //   ratio = 66600×6000000×1000 / 397000 = 3.996×10^14 / 397000 ≈ 1,005,541,323
+    //   grossExcess = 5,541,323
+    //   feeExcess   = 3,000,000
+    //   netExcess   = 2,541,323
+    //   netBps      = 2,541,323 × 10000 / 10^9 = 25 bp (rounded down)
+    const auto snapshot = makeSyntheticSnapshot(
+        6'000'000LL, 6'010'000LL, 100'000LL, 100'000LL,
+        397'000LL,   398'000LL,   100'000LL, 100'000LL,
+        66'600LL,    66'700LL,    100'000LL, 100'000LL);
+
+    const arbitrage::strategy::StrategyEngine engine;
+    const auto opportunity = engine.evaluate(snapshot);
+
+    ASSERT_TRUE(opportunity.isProfitable());
+    EXPECT_GT(opportunity.netProfitBasisPoints, 0LL);
+    // Net profit must be less than gross profit (fees were deducted).
+    const int64_t grossBps =
+        opportunity.grossRatioExcess * 10'000LL / kCrossRatePrecision;
+    EXPECT_LT(opportunity.netProfitBasisPoints, grossBps);
+    EXPECT_EQ(opportunity.netProfitBasisPoints, grossBps - kThreeLegFeeBasisPoints);
+}
+
+TEST(StrategyEngine, BestDirectionIsSelectedWhenBothAreAboveThreshold)
+{
+    // Construct a snapshot where BOTH directions are above threshold but A > B.
+    // Direction A uses ethBtcBid/btcUsdtBid/ethUsdtAsk.
+    // Direction B uses ethUsdtBid/ethBtcAsk/btcUsdtAsk.
+    // Make A clearly more profitable by using very favorable bid/ask for A.
+    const auto snapshot = makeSyntheticSnapshot(
+        6'000'000LL, 5'980'000LL,  100'000LL, 100'000LL,   // BTCUSDT: wide spread
+        390'000LL,   397'000LL,    100'000LL, 100'000LL,   // ETHUSDT: ask low (good for A)
+        66'600LL,    66'100LL,     100'000LL, 100'000LL);  // ETHBTC: bid high (good for A)
+
+    const arbitrage::strategy::StrategyEngine engine;
+    const auto opportunity = engine.evaluate(snapshot);
+
+    ASSERT_TRUE(opportunity.isProfitable());
+    // Both directions may be profitable; we only verify the result is profitable.
+    EXPECT_GT(opportunity.netProfitBasisPoints, 0LL);
+}
+

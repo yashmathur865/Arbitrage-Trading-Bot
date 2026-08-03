@@ -136,6 +136,7 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/replay/src/ReplayEngine.cpp
     engine/strategy/src/CrossRateCalculator.cpp
     engine/strategy/src/DepthAwareSizer.cpp
+    engine/strategy/src/StrategyEngine.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -305,5 +306,32 @@ target_compile_options(book_validation PRIVATE
 )
 if(isIpoSupported)
     set_property(TARGET book_validation
+                 PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+endif()
+
+# ---------------------------------------------------------------------------
+# Target: strategy_validation  (standalone Phase 3 live strategy validation)
+#
+# Runs Engine + HotThread + StrategyEngine against real Binance data for
+# 120 seconds and verifies all Phase 3 acceptance criteria including that
+# real arbitrage opportunities are detected.
+# ---------------------------------------------------------------------------
+add_executable(strategy_validation
+    engine/validation/src/StrategyValidation.cpp
+    ${ARBITRAGE_ENGINE_SOURCES}
+)
+target_link_libraries(strategy_validation PRIVATE
+    arbitrage_engine_options
+    OpenSSL::SSL
+    OpenSSL::Crypto
+    simdjson
+    Threads::Threads
+)
+target_compile_options(strategy_validation PRIVATE
+    $<$<CONFIG:Release>:-O3 -march=native -DNDEBUG>
+    $<$<CONFIG:Debug>:-g -O0>
+)
+if(isIpoSupported)
+    set_property(TARGET strategy_validation
                  PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 endif()
