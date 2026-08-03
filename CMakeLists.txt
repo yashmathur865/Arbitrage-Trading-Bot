@@ -141,6 +141,9 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/simulation/src/PnLTracker.cpp
     engine/simulation/src/SimulationEngine.cpp
     engine/broker/src/BinanceAuthenticator.cpp
+    engine/broker/src/RateLimiter.cpp
+    engine/broker/src/BinanceOrderRestClient.cpp
+    engine/broker/src/KillSwitch.cpp
 )
 
 # ---------------------------------------------------------------------------

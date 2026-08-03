@@ -277,3 +277,208 @@ TEST(BinanceAuthenticator, SignQueryString_EmptyInput_NoLeadingAmpersand)
         << "empty input: signed string must start with 'timestamp=', not '&timestamp='";
     EXPECT_EQ(queryString.substr(0, 10), "timestamp=");
 }
+
+// ===========================================================================
+// Sub-Phase 5.3 — RateLimiter
+// ===========================================================================
+
+#include "broker/inc/RateLimiter.hpp"
+
+using namespace std::chrono;
+
+// Injectable mock clock for deterministic time-based tests.
+namespace {
+    static std::chrono::steady_clock::time_point gMockTime =
+        std::chrono::steady_clock::now();
+
+    std::chrono::steady_clock::time_point mockClock() noexcept
+    {
+        return gMockTime;
+    }
+    void advanceMockClockSeconds(int64_t secs) noexcept
+    {
+        gMockTime += std::chrono::seconds{ secs };
+    }
+}
+
+TEST(RateLimiter, NewLimiter_CanSendOrderImmediately)
+{
+    gMockTime = std::chrono::steady_clock::now();
+    RateLimiter limiter{ mockClock };
+    EXPECT_TRUE(limiter.canSendOrder());
+    EXPECT_EQ(limiter.totalOrdersThrottled(), 0u);
+}
+
+TEST(RateLimiter, TenOrdersInOneSec_EleventhIsThrottled)
+{
+    gMockTime = std::chrono::steady_clock::now();
+    RateLimiter limiter{ mockClock };
+
+    for (uint32_t orderIndex = 0u; orderIndex < 10u; ++orderIndex)
+    {
+        ASSERT_TRUE(limiter.canSendOrder()) << "order " << orderIndex;
+        limiter.recordOrderSent();
+    }
+
+    EXPECT_FALSE(limiter.canSendOrder());
+    EXPECT_GE(limiter.totalOrdersThrottled(), 1u);
+}
+
+TEST(RateLimiter, AfterOneSecondWindow_CanSendAgain)
+{
+    gMockTime = std::chrono::steady_clock::now();
+    RateLimiter limiter{ mockClock };
+
+    for (uint32_t orderIndex = 0u; orderIndex < 10u; ++orderIndex)
+    {
+        ASSERT_TRUE(limiter.canSendOrder());
+        limiter.recordOrderSent();
+    }
+    ASSERT_FALSE(limiter.canSendOrder());
+
+    advanceMockClockSeconds(2);
+    EXPECT_TRUE(limiter.canSendOrder());
+}
+
+TEST(RateLimiter, BackoffPeriod_CannotSendDuringBackoff)
+{
+    gMockTime = std::chrono::steady_clock::now();
+    RateLimiter limiter{ mockClock };
+
+    ASSERT_TRUE(limiter.canSendOrder());
+    limiter.onRateLimitHit(5u);
+
+    EXPECT_FALSE(limiter.canSendOrder());
+    EXPECT_GE(limiter.totalOrdersThrottled(), 1u);
+}
+
+TEST(RateLimiter, AfterBackoffExpires_CanSendAgain)
+{
+    gMockTime = std::chrono::steady_clock::now();
+    RateLimiter limiter{ mockClock };
+
+    limiter.onRateLimitHit(3u);
+    ASSERT_FALSE(limiter.canSendOrder());
+
+    advanceMockClockSeconds(4);
+    EXPECT_TRUE(limiter.canSendOrder());
+}
+
+TEST(RateLimiter, ThrottleCountAccumulates)
+{
+    gMockTime = std::chrono::steady_clock::now();
+    RateLimiter limiter{ mockClock };
+
+    limiter.onRateLimitHit(60u);
+    for (uint32_t callIndex = 0u; callIndex < 5u; ++callIndex)
+        limiter.canSendOrder();
+
+    EXPECT_EQ(limiter.totalOrdersThrottled(), 5u);
+}
+
+// ===========================================================================
+// Sub-Phase 5.4 — BinanceOrderRestClient (offline — parsing only)
+// ===========================================================================
+
+// Real REST calls require testnet credentials; tested in LiveValidation (5.10).
+
+TEST(BinanceOrderRestClient, OrderStatus_AllValuesAreDistinct)
+{
+    EXPECT_NE(static_cast<uint8_t>(OrderStatus::New),
+              static_cast<uint8_t>(OrderStatus::Filled));
+    EXPECT_NE(static_cast<uint8_t>(OrderStatus::Filled),
+              static_cast<uint8_t>(OrderStatus::Rejected));
+    EXPECT_NE(static_cast<uint8_t>(OrderStatus::Cancelled),
+              static_cast<uint8_t>(OrderStatus::LocalError));
+}
+
+TEST(BinanceOrderRestClient, OrderRequest_DefaultClientIdIsZero)
+{
+    const OrderRequest request{};
+    EXPECT_EQ(request.clientOrderId, 0u);
+    EXPECT_EQ(request.quantityLots,  0LL);
+}
+
+// ===========================================================================
+// Sub-Phase 5.5 — KillSwitch
+// ===========================================================================
+
+#include "broker/inc/KillSwitch.hpp"
+
+TEST(KillSwitch, DefaultState_IsTradingAllowed)
+{
+    KillSwitch ks{ nullptr, KillSwitch::RiskLimits{} };
+    EXPECT_TRUE(ks.isTradingAllowed());
+    EXPECT_FALSE(ks.isTriggered());
+}
+
+TEST(KillSwitch, TriggerKillSwitch_BlocksTrading)
+{
+    KillSwitch ks{ nullptr, KillSwitch::RiskLimits{} };
+    ks.triggerKillSwitch();
+    EXPECT_FALSE(ks.isTradingAllowed());
+    EXPECT_TRUE(ks.isTriggered());
+}
+
+TEST(KillSwitch, InventoryTracking_BuyThenPartialSell)
+{
+    KillSwitch ks{ nullptr, KillSwitch::RiskLimits{} };
+    ks.updateInventory(arbitrage::exchange::SymbolId::EthUsdt, +100'000LL, 0LL);
+    EXPECT_EQ(ks.ethInventoryLots(), +100'000LL);
+    ks.updateInventory(arbitrage::exchange::SymbolId::EthUsdt, -50'000LL, 0LL);
+    EXPECT_EQ(ks.ethInventoryLots(), +50'000LL);
+    EXPECT_EQ(ks.btcInventoryLots(), 0LL);
+}
+
+TEST(KillSwitch, InventoryTracking_EthBtcLegUpdatesEthInventory)
+{
+    KillSwitch ks{ nullptr, KillSwitch::RiskLimits{} };
+    ks.updateInventory(arbitrage::exchange::SymbolId::EthBtc, -30'000LL, 0LL);
+    EXPECT_EQ(ks.ethInventoryLots(), -30'000LL);
+}
+
+TEST(KillSwitch, PnLAccumulation_IsCorrect)
+{
+    KillSwitch ks{ nullptr, KillSwitch::RiskLimits{} };
+    ks.updateInventory(arbitrage::exchange::SymbolId::BtcUsdt, 0LL, +500LL);
+    ks.updateInventory(arbitrage::exchange::SymbolId::EthUsdt, 0LL, -200LL);
+    EXPECT_EQ(ks.cumulativePnlUsdtTicks(), +300LL);
+}
+
+TEST(KillSwitch, MaxEthInventoryBreached_TriggersKillSwitch)
+{
+    KillSwitch::RiskLimits limits;
+    limits.maximumEthInventoryLots = 10'000LL;
+    KillSwitch ks{ nullptr, limits };
+    ASSERT_TRUE(ks.isTradingAllowed());
+    ks.updateInventory(arbitrage::exchange::SymbolId::EthUsdt, +20'000LL, 0LL);
+    EXPECT_TRUE(ks.isTriggered());
+    EXPECT_FALSE(ks.isTradingAllowed());
+}
+
+TEST(KillSwitch, DrawdownLimitBreached_TriggersKillSwitch)
+{
+    KillSwitch::RiskLimits limits;
+    limits.maximumDrawdownUsdtTicks = 1'000LL;
+    KillSwitch ks{ nullptr, limits };
+    ASSERT_TRUE(ks.isTradingAllowed());
+    ks.updateInventory(arbitrage::exchange::SymbolId::BtcUsdt, 0LL, -1'500LL);
+    EXPECT_TRUE(ks.isTriggered());
+    EXPECT_FALSE(ks.isTradingAllowed());
+}
+
+TEST(KillSwitch, ZeroDrawdownLimit_DoesNotAutoTrigger)
+{
+    KillSwitch::RiskLimits limits;
+    limits.maximumDrawdownUsdtTicks = 0LL;
+    KillSwitch ks{ nullptr, limits };
+    ks.updateInventory(arbitrage::exchange::SymbolId::BtcUsdt, 0LL, -1'000'000LL);
+    EXPECT_FALSE(ks.isTriggered());
+}
+
+TEST(KillSwitch, EmergencyCancelAll_WithNullClient_DoesNotCrash)
+{
+    KillSwitch ks{ nullptr, KillSwitch::RiskLimits{} };
+    ks.executeEmergencyCancelAll();  // must not crash with null client
+    EXPECT_TRUE(ks.isTriggered());
+}
