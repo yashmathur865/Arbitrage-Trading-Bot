@@ -35,6 +35,7 @@ class SpscRing
     // Producer and consumer indices live on separate cache lines.
     // Without this, writing producerIndex_ on one core invalidates the cache
     // line holding consumerIndex_ on the other core — false sharing.
+    //alignas - alignment specifier in c++
     alignas(64) std::atomic<std::size_t> producerIndex_{ 0 };
     alignas(64) std::atomic<std::size_t> consumerIndex_{ 0 };
 
@@ -60,6 +61,7 @@ public:
     // index. Returns false immediately if the ring is full (non-blocking).
     // The caller must handle backpressure — never spin-wait inside this call.
     // -----------------------------------------------------------------------
+    // [[nodiscard]] - C++ Attribute
     [[nodiscard]] bool tryPush(const ElementType& element) noexcept
     {
         const std::size_t currentProducerIndex =

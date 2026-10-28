@@ -1,0 +1,38 @@
+[Unit]
+Description=Arbitrage Engine Watchdog (process manager + dead-man's switch)
+Documentation=https://github.com/user/ArbitrageTradingBot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=arbitrage
+Group=arbitrage
+WorkingDirectory=/home/arbitrage/ArbitrageTradingBot
+
+# Activate the Python venv and run the watchdog.
+ExecStart=/home/arbitrage/ArbitrageTradingBot/deploy/venv/bin/python \
+    python/watchdog/engine_watchdog.py \
+    --credentials /tmp/binance_testnet_config.json \
+    --engine-binary /home/arbitrage/ArbitrageTradingBot/build/live_validation
+
+# On failure: wait 10 s then restart.
+Restart=on-failure
+RestartSec=10
+StartLimitIntervalSec=3600
+StartLimitBurst=5
+
+# Environment: pass Telegram alert credentials via environment.
+EnvironmentFile=-/home/arbitrage/.arbitrage/alert.env
+
+# Hard limits.
+LimitNOFILE=65536
+LimitNPROC=4096
+
+# Log to journald.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=arbitrage-watchdog
+
+[Install]
+WantedBy=multi-user.target

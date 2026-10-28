@@ -306,7 +306,7 @@ target_link_libraries(websocket_integration_tests PRIVATE
     Threads::Threads
 )
 target_compile_options(websocket_integration_tests PRIVATE
-    $<$<Config:Debug>:-g -O0>
+    $<$<CONFIG:Debug>:-g -O0>
 )
 
 # ---------------------------------------------------------------------------

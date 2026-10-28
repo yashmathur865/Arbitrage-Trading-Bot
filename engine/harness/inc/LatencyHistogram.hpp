@@ -1,6 +1,6 @@
 #pragma once
 
-// LatencyHistogram.hpp — HDR-style percentile tracker with thread-local recording.
+// LatencyHistogram.hpp — HDR-style(High Dynamic Range) percentile tracker with thread-local recording.
 //
 // Hot thread: recordSample() — plain non-atomic increments into thread-local
 //   storage. Zero atomic operations. Zero false sharing between threads.
@@ -49,7 +49,7 @@ inline constexpr std::size_t kSubBucketCount    = 1u << kSubBucketBitCount;   //
 // Fine range  : kSubBucketCount buckets  (values 0 to kSubBucketCount − 1, 1 ns resolution).
 // Coarse range: (63 − kSubBucketBitCount) coarse levels × kSubBucketCount sub-buckets.
 inline constexpr std::size_t kBucketCount =
-    kSubBucketCount + (63u - kSubBucketBitCount) * kSubBucketCount;           // 960
+    kSubBucketCount + (63u - kSubBucketBitCount) * kSubBucketCount;           // 960 (16 + 59*16)
 
 // Maximum simultaneous LatencyHistogram instances across the whole process.
 // Raise this constant if you add more measurement points.

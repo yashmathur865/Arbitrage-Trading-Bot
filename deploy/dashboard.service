@@ -1,0 +1,27 @@
+[Unit]
+Description=Arbitrage Engine Live Dashboard (Streamlit)
+Documentation=https://github.com/user/ArbitrageTradingBot
+After=network.target
+
+[Service]
+Type=simple
+User=arbitrage
+Group=arbitrage
+WorkingDirectory=/home/arbitrage/ArbitrageTradingBot
+
+ExecStart=/home/arbitrage/ArbitrageTradingBot/deploy/venv/bin/streamlit run \
+    python/dashboard/streamlit_app.py \
+    --server.port=8501 \
+    --server.headless=true \
+    --server.address=0.0.0.0 \
+    --browser.gatherUsageStats=false
+
+Restart=on-failure
+RestartSec=5
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=arbitrage-dashboard
+
+[Install]
+WantedBy=multi-user.target
