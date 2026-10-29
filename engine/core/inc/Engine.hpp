@@ -86,10 +86,7 @@ public:
     [[nodiscard]] int64_t  maximumNetProfitBasisPoints()         const noexcept;
     [[nodiscard]] int64_t  totalNetProfitBasisPoints()           const noexcept;
 
-    // Latency snapshots captured inside stop() while thread TLS is still valid.
-    // Do NOT call the histogram .p50() etc. directly after stop() — the recording
-    // thread's TLS is freed when it exits and the pointers inside the histogram
-    // become dangling.
+    // Final latency snapshots populated during stop() after worker threads join.
     struct LatencySnapshot {
         int64_t p50Nanoseconds  = 0;
         int64_t p99Nanoseconds  = 0;

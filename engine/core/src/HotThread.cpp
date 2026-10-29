@@ -152,7 +152,7 @@ void HotThread::hotThreadLoop() noexcept
     }
 
     // -----------------------------------------------------------------------
-    // Capture histogram snapshots BEFORE the thread exits and TLS is freed.
+    // Capture the final percentiles for the engine summary.
     // Engine::printSummary() reads these public members after join().
     // -----------------------------------------------------------------------
     finalRingToBookP50Ns_   = ringToBookHistogram_.p50().nanoseconds;

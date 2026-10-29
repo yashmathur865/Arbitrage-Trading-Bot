@@ -1,6 +1,13 @@
 #include <gtest/gtest.h>
 #include "harness/inc/LatencyHistogram.hpp"
 
+#include <array>
+#include <atomic>
+#include <barrier>
+#include <memory>
+#include <optional>
+#include <thread>
+
 // LatencyHistogramTests.cpp — validates bucket mapping, percentile accuracy,
 // bimodal tail detection, monotonicity, and reset behaviour.
 //
@@ -17,6 +24,111 @@
 
 using arbitrage::harness::LatencyHistogram;
 using arbitrage::harness::NanosecondDuration;
+
+TEST(LatencyHistogram, ConcurrentReadersAndWritersKeepValidPercentiles)
+{
+    LatencyHistogram histogram{ "concurrent" };
+    constexpr std::size_t kWriterCount = 3u;
+    constexpr uint64_t kSamplesPerWriter = 100'000u;
+    std::barrier startGate{ static_cast<std::ptrdiff_t>(kWriterCount + 1u) };
+    std::atomic<std::size_t> remainingWriters{ kWriterCount };
+    std::array<std::thread, kWriterCount> writers;
+
+    for (auto& writer : writers)
+    {
+        writer = std::thread([&]()
+        {
+            startGate.arrive_and_wait();
+            for (uint64_t sampleIndex = 0u; sampleIndex < kSamplesPerWriter; ++sampleIndex)
+                histogram.recordSample(NanosecondDuration{ 1'000 });
+            remainingWriters.fetch_sub(1u, std::memory_order_release);
+        });
+    }
+    startGate.arrive_and_wait();
+    do
+    {
+        const int64_t percentile = histogram.p99().nanoseconds;
+        EXPECT_TRUE(percentile == 0 || percentile == 992);
+        EXPECT_LE(histogram.totalSampleCount(), kWriterCount * kSamplesPerWriter);
+    } while (remainingWriters.load(std::memory_order_acquire) != 0u);
+
+    for (auto& writer : writers)
+        writer.join();
+    EXPECT_EQ(histogram.totalSampleCount(), kWriterCount * kSamplesPerWriter);
+    EXPECT_EQ(histogram.p99().nanoseconds, 992);
+    EXPECT_EQ(histogram.droppedSampleCount(), 0u);
+}
+
+TEST(LatencyHistogram, SamplesSurviveWriterExitAndCanBeReset)
+{
+    LatencyHistogram histogram{ "exited_writer" };
+    std::thread writer([&]()
+    {
+        histogram.recordSample(NanosecondDuration{ 1'000 });
+        histogram.recordSample(NanosecondDuration{ 1'000'000 });
+    });
+    writer.join();
+
+    EXPECT_EQ(histogram.totalSampleCount(), 2u);
+    EXPECT_EQ(histogram.percentile(1.0).nanoseconds, 983'040);
+    histogram.reset();
+    EXPECT_EQ(histogram.totalSampleCount(), 0u);
+    EXPECT_EQ(histogram.p99().nanoseconds, 0);
+    histogram.recordSample(NanosecondDuration{ 1'000 });
+    EXPECT_EQ(histogram.totalSampleCount(), 1u);
+}
+
+TEST(LatencyHistogram, ExcessLifetimeWritersDropSamplesWithoutOverrunningSlots)
+{
+    LatencyHistogram histogram{ "writer_limit" };
+    for (std::size_t writerIndex = 0u;
+         writerIndex < arbitrage::harness::detail::kMaxRecordingThreads + 1u; ++writerIndex)
+    {
+        std::thread writer([&]()
+        {
+            histogram.recordSample(NanosecondDuration{ 1'000 });
+            histogram.recordSample(NanosecondDuration{ 1'000 });
+        });
+        writer.join();
+    }
+    EXPECT_EQ(histogram.totalSampleCount(),
+              2u * arbitrage::harness::detail::kMaxRecordingThreads);
+    EXPECT_EQ(histogram.droppedSampleCount(), 2u);
+    histogram.reset();
+    EXPECT_EQ(histogram.droppedSampleCount(), 0u);
+}
+
+TEST(LatencyHistogram, CacheCollisionsReuseExistingWriterSlots)
+{
+    constexpr std::size_t kHistogramCount = arbitrage::harness::detail::kMaxHistogramInstances + 1u;
+    std::array<std::unique_ptr<LatencyHistogram>, kHistogramCount> histograms;
+    for (auto& histogram : histograms)
+        histogram = std::make_unique<LatencyHistogram>("cache_collision");
+
+    for (std::size_t passIndex = 0u; passIndex < 10u; ++passIndex)
+        for (auto& histogram : histograms)
+            histogram->recordSample(NanosecondDuration{ 1'000 });
+
+    for (const auto& histogram : histograms)
+    {
+        EXPECT_EQ(histogram->totalSampleCount(), 10u);
+        EXPECT_EQ(histogram->droppedSampleCount(), 0u);
+    }
+}
+
+TEST(LatencyHistogram, ReconstructedHistogramDoesNotReuseStaleCachedStorage)
+{
+    std::optional<LatencyHistogram> histogram;
+    for (std::size_t instanceIndex = 0u;
+         instanceIndex < 2u * arbitrage::harness::detail::kMaxHistogramInstances; ++instanceIndex)
+    {
+        histogram.emplace("reconstructed");
+        histogram->recordSample(NanosecondDuration{ 1'000 });
+        EXPECT_EQ(histogram->totalSampleCount(), 1u);
+        EXPECT_EQ(histogram->p50().nanoseconds, 992);
+        histogram.reset();
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Empty histogram

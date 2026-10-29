@@ -93,8 +93,7 @@ public:
     [[nodiscard]] arbitrage::book::CrossRateSnapshot latestSnapshot() const noexcept;
 
     // -----------------------------------------------------------------------
-    // TLS snapshot values — public so Engine::printSummary() can read them
-    // after join() without accessing freed TLS memory.
+    // Final percentile values read by Engine::printSummary() after join().
     // -----------------------------------------------------------------------
     int64_t finalRingToBookP50Ns_{ 0 };
     int64_t finalRingToBookP99Ns_{ 0 };

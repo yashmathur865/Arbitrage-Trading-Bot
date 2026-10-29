@@ -2,13 +2,8 @@
 
 // LatencyHistogram.hpp — HDR-style(High Dynamic Range) percentile tracker with thread-local recording.
 //
-// Hot thread: recordSample() — plain non-atomic increments into thread-local
-//   storage. Zero atomic operations. Zero false sharing between threads.
-//   Warm-path cost: ~3–5 ns (one TLS bool check + two plain increments).
-//
-// Telemetry thread: p50()/p99()/p999() — aggregates all registered
-//   thread-local snapshots under a mutex. Never returns garbage even under
-//   concurrent recording; slightly stale is the worst case.
+// Writers use separate histogram-owned slots with relaxed atomic counters.
+// Readers obtain approximate snapshots; samples survive writer-thread exit.
 //
 // Resolution: HDR sub-bucket design with kSubBucketBitCount = 4 (16 sub-buckets
 //   per power-of-two band), removing the coarse bucket-boundary cliff:
@@ -19,9 +14,9 @@
 //   p99 at 1 ms   → reports 524 µs   p99 at 1 ms   → reports 983 µs
 //
 // Thread-safety model:
-//   recordSample() — hot-path safe (no atomics, no locks, TLS only).
-//   percentile()   — cold-path safe (aggregates all TLS copies under registryMutex_).
-//   reset()        — NOT thread-safe; call only when no recording is in progress.
+//   recordSample() — locks only on a TLS cache miss; one writer per slot.
+//   percentile()   — safe during recording, but not an instantaneous snapshot.
+//   reset() and destruction require all recording and reading calls to stop.
 
 #include "harness/inc/CpuClock.hpp"
 
@@ -37,7 +32,7 @@
 namespace arbitrage::harness {
 
 // ---------------------------------------------------------------------------
-// detail — HDR bucket constants and the thread-local storage pool.
+// detail — HDR buckets, owned writer storage, and per-thread registration cache.
 // ---------------------------------------------------------------------------
 namespace detail {
 
@@ -51,35 +46,31 @@ inline constexpr std::size_t kSubBucketCount    = 1u << kSubBucketBitCount;   //
 inline constexpr std::size_t kBucketCount =
     kSubBucketCount + (63u - kSubBucketBitCount) * kSubBucketCount;           // 960 (16 + 59*16) // total number of buckets including fine and coarse ranges (4 bands till 2^4 has 16...remaining 59bands are)
 
-// Maximum simultaneous LatencyHistogram instances across the whole process.
-// Raise this constant if you add more measurement points.
-// TLS cost per thread: 64 × 7744 bytes ≈ 484 KB (dynamic TLS, not stack).
+// Number of cached histogram registrations per thread, not an instance limit.
 inline constexpr std::size_t kMaxHistogramInstances = 64u;
 
-// Maximum threads that may call recordSample() on any single histogram.
+// Maximum distinct writer threads over one histogram's lifetime; slots are not recycled.
 inline constexpr std::size_t kMaxRecordingThreads   =  8u;
 
-// Per-thread, per-histogram bucket data.
-// alignas(64): each thread's block lands on its own cache line, so no two
-// thread-local copies ever share a cache line (zero false sharing).
-struct alignas(64) ThreadLocalBucketData
+static_assert(std::atomic<uint64_t>::is_always_lock_free);
+
+// Separate cache lines prevent false sharing between writer slots.
+struct alignas(64) HistogramWriterSlot
 {
-    std::array<uint64_t, kBucketCount> bucketCounts{}; //960 values array (fine + coarse buckets)
-    uint64_t                           totalSamples{ 0u };
+    std::array<std::atomic<uint64_t>, kBucketCount> bucketCounts{};
+    uint64_t writerId{ 0u };
 };
 
-// Global thread-local pool — one allocation per thread, zero-initialised on
-// first touch. Indexed by LatencyHistogram::histogramId_.
-struct ThreadLocalPool
+// Cached pointers are dereferenced only after checking the histogram identity.
+struct HistogramRegistration
 {
-    std::array<ThreadLocalBucketData, kMaxHistogramInstances> data{}; // per-histogram, per-thread bucket data //64instances of thread local pool per thread (1 thread local pool has 960 buckets)
-    std::array<bool,                  kMaxHistogramInstances> isRegistered{};
+    uint64_t histogramId{ 0u };
+    HistogramWriterSlot* slot{ nullptr };
 };
 
-// 'inline' ensures a single definition across translation units (C++17/20).
-// TLS stands for Thread-Local Storage.
-// it looks like global variable shared between threds but when we use thread_local, each thread gets its own instance.
-inline thread_local ThreadLocalPool tlsPool;
+inline thread_local std::array<HistogramRegistration, kMaxHistogramInstances> histogramCache{};
+inline std::atomic<uint64_t> nextWriterId{ 1u };
+inline thread_local const uint64_t writerId = nextWriterId.fetch_add(1u, std::memory_order_relaxed);
 
 }  // namespace detail
 
@@ -118,20 +109,18 @@ class LatencyHistogram
              + subBucketIndex;
     }
 
-    // Per-instance identity for TLS pool indexing ---------------------------
+    // Per-instance identity for TLS cache validation ------------------------
 
-    inline static std::atomic<std::size_t> sNextHistogramId_{ 0u };
-    const std::size_t                      histogramId_;
+    inline static std::atomic<uint64_t> sNextHistogramId_{ 1u };
+    const uint64_t histogramId_;
 
     // Thread registry -------------------------------------------------------
-    // Entries are appended under registryMutex_ exactly once per
-    // (thread, histogram) pair. After the first recordSample() call,
-    // the hot path never touches this mutex again.
+    // Slots remain allocated until histogram destruction, including after thread exit.
 
     mutable std::mutex registryMutex_{};
-    std::array<detail::ThreadLocalBucketData*, detail::kMaxRecordingThreads>
-                       registeredThreadData_{};
+    std::array<detail::HistogramWriterSlot, detail::kMaxRecordingThreads> writerSlots_{};
     std::size_t        registeredThreadCount_{ 0u };
+    std::atomic<uint64_t> droppedSamples_{ 0u };
 
     std::string histogramName_;
 
@@ -139,9 +128,8 @@ class LatencyHistogram
     [[nodiscard]] static int64_t lowerBoundOfBucketNanoseconds(
         std::size_t flatBucketIndex) noexcept;
 
-    // Registers the calling thread's TLS slot on first use.
-    // [[unlikely]] cold path — fires exactly once per (thread, histogram) pair.
-    void registerCurrentThread() noexcept;
+    // Finds or claims a slot on a TLS cache miss; nullptr means writer capacity exhausted.
+    [[nodiscard]] detail::HistogramWriterSlot* registerCurrentThread() noexcept;
 
 public:
     explicit LatencyHistogram(std::string_view histogramName);
@@ -152,39 +140,27 @@ public:
     // -----------------------------------------------------------------------
     // recordSample — hot-thread facing, inline.
     //
-    // After the first call from a given thread:
-    //   • one bool load from TLS                (branch predicted not-taken, ~free)
-    //   • one array index + increment           (register speed)
-    //   • one compiler barrier (zero asm emitted on any architecture)
-    //   • one totalSamples increment            (register speed)
-    // Zero atomic operations. Zero inter-thread cache-line traffic.
-    //
-    // The compiler barrier (std::atomic_signal_fence) prevents the compiler's
-    // instruction scheduler from reordering the two plain writes.  Without it
-    // the compiler could legally write totalSamples before bucketCounts[idx],
-    // causing the telemetry thread to see a totalSamples count that is one
-    // ahead of the bucket sum and fall through to the last-bucket sentinel.
-    // atomic_signal_fence emits zero hardware instructions — it only constrains
-    // the optimizer — so there is no runtime cost on any architecture.
+    // Each slot has exactly one writer; relaxed load/store avoids a locked RMW.
+    // A generation key prevents reuse of cached pointers after histogram destruction.
     // -----------------------------------------------------------------------
     void recordSample(NanosecondDuration latency) noexcept
     {
-        if (!detail::tlsPool.isRegistered[histogramId_]) [[unlikely]]
-            registerCurrentThread();
-
-        detail::ThreadLocalBucketData& localData =
-            detail::tlsPool.data[histogramId_];
-
-        ++localData.bucketCounts[computeBucketIndex(latency.nanoseconds)];
-
-        // Compiler-only barrier: bucket write must be visible to the compiler
-        // before totalSamples is written.  No hardware fence instruction emitted.
-        std::atomic_signal_fence(std::memory_order_release);
-
-        ++localData.totalSamples;
+        auto& registration = detail::histogramCache[histogramId_ % detail::kMaxHistogramInstances];
+        if (registration.histogramId != histogramId_) [[unlikely]]
+        {
+            registration.slot = registerCurrentThread();
+            registration.histogramId = histogramId_;
+        }
+        if (registration.slot == nullptr) [[unlikely]]
+        {
+            droppedSamples_.fetch_add(1u, std::memory_order_relaxed);
+            return;
+        }
+        auto& bucket = registration.slot->bucketCounts[computeBucketIndex(latency.nanoseconds)];
+        bucket.store(bucket.load(std::memory_order_relaxed) + 1u, std::memory_order_relaxed);
     }
 
-    // Telemetry — cold path, aggregates all registered thread-local copies.
+    // Telemetry — cold path, aggregates histogram-owned atomic buckets.
     // percentileFraction: 0.5 = p50, 0.99 = p99, 0.999 = p99.9, 0.9999 = p99.99
     [[nodiscard]] NanosecondDuration percentile(double percentileFraction) const noexcept;
 
@@ -195,6 +171,10 @@ public:
     [[nodiscard]] NanosecondDuration p9999() const noexcept { return percentile(0.9999); }
 
     [[nodiscard]] uint64_t         totalSampleCount() const noexcept;
+    [[nodiscard]] uint64_t droppedSampleCount() const noexcept
+    {
+        return droppedSamples_.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] std::string_view name()             const noexcept;
 
     // Not thread-safe — call only when no recording is in progress.

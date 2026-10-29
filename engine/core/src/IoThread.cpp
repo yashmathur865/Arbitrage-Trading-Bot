@@ -194,8 +194,7 @@ void IoThread::ioThreadLoop() noexcept
         }
     }
 
-    // Capture histogram snapshots BEFORE the thread exits and TLS is freed.
-    // After join(), TLS is destroyed and p50()/p99() would return 0 (freed memory).
+    // Capture the final percentiles for the engine summary.
     finalReceiveP50Ns_  = receiveToRingHistogram_.p50().nanoseconds;
     finalReceiveP99Ns_  = receiveToRingHistogram_.p99().nanoseconds;
     finalReceiveP999Ns_ = receiveToRingHistogram_.p999().nanoseconds;
