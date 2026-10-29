@@ -116,8 +116,6 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/platform/src/ThreadControl.cpp
     engine/harness/src/CpuClock.cpp
     engine/harness/src/LatencyHistogram.cpp
-    engine/harness/src/LatencyProbe.cpp
-    engine/harness/src/LogRecord.cpp
     engine/harness/src/AsyncLogger.cpp
     engine/harness/src/MarketDataRecorder.cpp
     engine/harness/src/Harness.cpp
@@ -207,12 +205,11 @@ target_compile_options(engine_tests PRIVATE
 gtest_discover_tests(engine_tests)
 
 # ---------------------------------------------------------------------------
-# Link Time Optimisation (LTO) — release build of engine_tests only.
-#
-# Moving LatencyProbe ctor/dtor and LogRecord::build() to their own .cpp files
-# (correct architecture) prevents the compiler from inlining them across TU
-# boundaries at compile time.  LTO re-enables that at link time with zero
-# code-organisation compromise.
+# Link Time Optimisation (LTO) — release build of selected targets.
+# Small hot-path helpers (LatencyProbe and LogRecord::build) are defined in
+# headers, so optimized non-LTO builds can inline them during compilation.
+# LTO remains an additional whole-program optimization, not a requirement for
+# seeing these helper definitions at their call sites.
 #
 # Deliberately NOT applied to engine_tests_sanitized: ASan/UBSan builds stay
 # simple, fast, and free of any LTO/sanitizer interaction edge cases.
@@ -256,7 +253,7 @@ add_executable(live_validation
     engine/validation/src/LiveValidation.cpp
 )
 target_link_libraries(live_validation PRIVATE
-    arbitrage_base_options
+    arbitrage_engine_options
     OpenSSL::SSL
     OpenSSL::Crypto
     simdjson
@@ -266,6 +263,10 @@ target_compile_options(live_validation PRIVATE
     $<$<CONFIG:Release>:-O3 -march=native -DNDEBUG>
     $<$<CONFIG:Debug>:-g -O0>
 )
+if(isIpoSupported)
+    set_property(TARGET live_validation
+                 PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+endif()
 
 # ---------------------------------------------------------------------------
 # Target: broker_integration_tests — Phase 6.8 live testnet REST tests.

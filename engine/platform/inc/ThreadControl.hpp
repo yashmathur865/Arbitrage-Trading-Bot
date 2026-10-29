@@ -55,8 +55,8 @@ struct ThreadControlResult
 [[nodiscard]] int getAvailableCoreCount();
 
 // ---------------------------------------------------------------------------
-// Reads /proc/self/status to find the CPU core the thread is assigned to.
-// Returns the core index, or -1 if undetectable (non-Linux or parse failure).
+// Reads /proc/thread-self/status to verify the caller's single-core affinity.
+// Returns -1 for multiple allowed CPUs, parse failure, or non-Linux platforms.
 // Used in validation — not for the hot path.
 // ---------------------------------------------------------------------------
 [[nodiscard]] int readCurrentThreadCoreAssignment();

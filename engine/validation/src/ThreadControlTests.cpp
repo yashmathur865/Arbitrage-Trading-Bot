@@ -1,6 +1,13 @@
 #include <gtest/gtest.h>
 #include "platform/inc/ThreadControl.hpp"
 
+#include <thread>
+
+#ifdef ARBITRAGE_PLATFORM_LINUX
+#include <pthread.h>
+#include <sched.h>
+#endif
+
 // ThreadControlTests.cpp — validates CPU pinning, scheduling, and naming wrappers.
 
 using namespace arbitrage::platform;
@@ -52,14 +59,82 @@ TEST(ThreadControl, CoreAssignmentAfterPinToCore0)
     const int assignedCore = readCurrentThreadCoreAssignment();
 
 #ifdef ARBITRAGE_PLATFORM_LINUX
-    // WSL2 may report -1 (failed to parse range) or 0 (single core confirmed).
-    // Either is acceptable — the pin was applied, the OS may show a range.
-    EXPECT_TRUE(assignedCore == 0 || assignedCore == -1)
-        << "Unexpected core assignment: " << assignedCore;
+    EXPECT_EQ(assignedCore, 0);
 #else
     EXPECT_EQ(assignedCore, -1) << "Non-Linux: always returns -1 (stub)";
 #endif
 }
+
+#ifdef ARBITRAGE_PLATFORM_LINUX
+TEST(ThreadControl, WorkerReadsItsOwnAffinityInsteadOfMainThreadAffinity)
+{
+    cpu_set_t mainAffinity;
+    ASSERT_EQ(pthread_getaffinity_np(pthread_self(), sizeof(mainAffinity), &mainAffinity), 0);
+
+    int assignedCore = -1;
+    int workerCore = -1;
+    std::thread worker([&]()
+    {
+        const int coreCount = getAvailableCoreCount();
+        for (int candidateCore = 0; candidateCore < coreCount && candidateCore < CPU_SETSIZE;
+             ++candidateCore)
+        {
+            if (CPU_ISSET(candidateCore, &mainAffinity))
+                continue;
+            if (pinCurrentThreadToCore(candidateCore).succeeded)
+            {
+                workerCore = candidateCore;
+                assignedCore = readCurrentThreadCoreAssignment();
+                break;
+            }
+        }
+    });
+    worker.join();
+
+    if (workerCore < 0)
+        GTEST_SKIP() << "No permitted CPU outside the main thread's affinity mask";
+    EXPECT_EQ(assignedCore, workerCore);
+}
+
+TEST(ThreadControl, MultipleAllowedCpusDoNotCountAsSingleCoreAssignment)
+{
+    int assignedCore = 0;
+    bool multipleCpusAllowed = false;
+    std::thread worker([&]()
+    {
+        const int coreCount = getAvailableCoreCount();
+        int firstCore = -1;
+        for (int candidateCore = 0; candidateCore < coreCount && candidateCore < CPU_SETSIZE;
+             ++candidateCore)
+        {
+            if (!pinCurrentThreadToCore(candidateCore).succeeded)
+                continue;
+            if (firstCore < 0)
+            {
+                firstCore = candidateCore;
+                continue;
+            }
+
+            cpu_set_t multipleCoreAffinity;
+            CPU_ZERO(&multipleCoreAffinity);
+            CPU_SET(firstCore, &multipleCoreAffinity);
+            CPU_SET(candidateCore, &multipleCoreAffinity);
+            if (pthread_setaffinity_np(pthread_self(), sizeof(multipleCoreAffinity),
+                                       &multipleCoreAffinity) == 0)
+            {
+                multipleCpusAllowed = true;
+                assignedCore = readCurrentThreadCoreAssignment();
+                break;
+            }
+        }
+    });
+    worker.join();
+
+    if (!multipleCpusAllowed)
+        GTEST_SKIP() << "Fewer than two permitted CPUs";
+    EXPECT_EQ(assignedCore, -1);
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Thread naming

@@ -32,10 +32,22 @@ struct LogRecord
     LogSeverity severity;
     char        message[kMaximumMessageLength];
 
-    // Construct a LogRecord from a plain string — implemented in LogRecord.cpp.
+    // Construct a fixed-size record from a plain string without format machinery.
     [[nodiscard]] static LogRecord build(
         LogSeverity      logSeverity,
-        std::string_view messageText) noexcept;
+        std::string_view messageText) noexcept
+    {
+        LogRecord record;
+        record.wallClockTimestampNanoseconds = readWallClockNanoseconds();
+        record.severity                      = logSeverity;
+
+        const std::size_t copyLength =
+            std::min(messageText.size(), kMaximumMessageLength - 1u);
+        std::memcpy(record.message, messageText.data(), copyLength);
+        record.message[copyLength] = '\0';
+
+        return record;
+    }
 
     // -----------------------------------------------------------------------
     // buildFormatted — printf-style format string, snprintf into fixed buffer.

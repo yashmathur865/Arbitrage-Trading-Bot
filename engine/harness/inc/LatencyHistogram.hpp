@@ -49,7 +49,7 @@ inline constexpr std::size_t kSubBucketCount    = 1u << kSubBucketBitCount;   //
 // Fine range  : kSubBucketCount buckets  (values 0 to kSubBucketCount − 1, 1 ns resolution).
 // Coarse range: (63 − kSubBucketBitCount) coarse levels × kSubBucketCount sub-buckets.
 inline constexpr std::size_t kBucketCount =
-    kSubBucketCount + (63u - kSubBucketBitCount) * kSubBucketCount;           // 960 (16 + 59*16)
+    kSubBucketCount + (63u - kSubBucketBitCount) * kSubBucketCount;           // 960 (16 + 59*16) // total number of buckets including fine and coarse ranges (4 bands till 2^4 has 16...remaining 59bands are)
 
 // Maximum simultaneous LatencyHistogram instances across the whole process.
 // Raise this constant if you add more measurement points.
@@ -64,7 +64,7 @@ inline constexpr std::size_t kMaxRecordingThreads   =  8u;
 // thread-local copies ever share a cache line (zero false sharing).
 struct alignas(64) ThreadLocalBucketData
 {
-    std::array<uint64_t, kBucketCount> bucketCounts{};
+    std::array<uint64_t, kBucketCount> bucketCounts{}; //960 values array (fine + coarse buckets)
     uint64_t                           totalSamples{ 0u };
 };
 
@@ -72,11 +72,13 @@ struct alignas(64) ThreadLocalBucketData
 // first touch. Indexed by LatencyHistogram::histogramId_.
 struct ThreadLocalPool
 {
-    std::array<ThreadLocalBucketData, kMaxHistogramInstances> data{};
+    std::array<ThreadLocalBucketData, kMaxHistogramInstances> data{}; // per-histogram, per-thread bucket data //64instances of thread local pool per thread (1 thread local pool has 960 buckets)
     std::array<bool,                  kMaxHistogramInstances> isRegistered{};
 };
 
 // 'inline' ensures a single definition across translation units (C++17/20).
+// TLS stands for Thread-Local Storage.
+// it looks like global variable shared between threds but when we use thread_local, each thread gets its own instance.
 inline thread_local ThreadLocalPool tlsPool;
 
 }  // namespace detail
@@ -104,6 +106,7 @@ class LatencyHistogram
             // Fine range: 1 ns resolution — map directly.
             return static_cast<std::size_t>(value);
         }
+
 
         const std::size_t bitShiftAmount   = order - detail::kSubBucketBitCount;
         const std::size_t subBucketIndex   =

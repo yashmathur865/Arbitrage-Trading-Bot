@@ -26,11 +26,17 @@ class LatencyProbe
     const CpuTimestamp startTimestamp_;
 
 public:
-    explicit LatencyProbe(LatencyHistogram& targetHistogram) noexcept;
+    explicit LatencyProbe(LatencyHistogram& targetHistogram) noexcept
+        : targetHistogram_{ targetHistogram }
+        , startTimestamp_{ readCurrentTimestamp() }
+    {}
 
-    // noexcept: recordSample() never throws; the compiler can suppress
-    // all exception-handling machinery for this destructor.
-    ~LatencyProbe() noexcept;
+    ~LatencyProbe() noexcept
+    {
+        const CpuTimestamp endTimestamp = readCurrentTimestamp();
+        targetHistogram_.recordSample(
+            convertToNanoseconds(startTimestamp_, endTimestamp));
+    }
 
     LatencyProbe(const LatencyProbe&)            = delete;
     LatencyProbe& operator=(const LatencyProbe&) = delete;
