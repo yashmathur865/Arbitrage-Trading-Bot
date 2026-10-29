@@ -69,6 +69,9 @@ void HotThread::hotThreadLoop() noexcept
 
     while (!stopRequested_.load(std::memory_order_relaxed))
     {
+        if (broker_ != nullptr)
+            broker_->processCompletedAttempts();
+
         if (hotRing_.tryPop(update))
         {
             // ---------------------------------------------------------------
@@ -120,11 +123,6 @@ void HotThread::hotThreadLoop() noexcept
                 if (broker_ != nullptr)
                     static_cast<void>(broker_->attemptTrade(opportunity, latestSnapshot_));
             }
-
-            // Drain any completed attempt summaries from the broker result ring.
-            // Called every update (O(1) when empty) so results are processed promptly.
-            if (broker_ != nullptr)
-                broker_->processCompletedAttempts();
 
             // ---------------------------------------------------------------
             // 4. Bookkeeping.

@@ -36,6 +36,7 @@
 #include "strategy/inc/TriangularOpportunity.hpp"
 
 #include <chrono>
+#include <atomic>
 #include <cstdint>
 
 namespace arbitrage::broker {
@@ -64,7 +65,7 @@ public:
         const arbitrage::book::CrossRateSnapshot&          snapshot) noexcept;
 
     // Drain completed attempt summaries from the result ring and update metrics.
-    // Call periodically from the hot thread (e.g., once per depth update).
+    // Hot thread is the sole runtime consumer; owner may drain only after it joins.
     void processCompletedAttempts() noexcept;
 
     // Pin the order I/O thread to the given core and start processing.
@@ -101,11 +102,11 @@ private:
     BalanceChecker balanceChecker_;
     ExecutionMetrics executionMetrics_;
 
-    uint64_t totalTradesAttempted_{ 0u };
-    uint64_t totalTradesCompleted_{ 0u };
-    uint64_t totalTradesUnwound_{ 0u };
-    uint64_t totalTradesAborted_{ 0u };
-    int64_t  realizedPnlUsdtTicks_{ 0 };
+    std::atomic<uint64_t> totalTradesAttempted_{ 0u };
+    std::atomic<uint64_t> totalTradesCompleted_{ 0u };
+    std::atomic<uint64_t> totalTradesUnwound_{ 0u };
+    std::atomic<uint64_t> totalTradesAborted_{ 0u };
+    std::atomic<int64_t>  realizedPnlUsdtTicks_{ 0 };
 
     // Trades-per-minute rate limiter (enforces KillSwitch::RiskLimits::maximumTradesPerMinute).
     uint32_t maximumTradesPerMinute_{ 0u };

@@ -205,7 +205,6 @@ int main(int argc, char* argv[]) noexcept
         if (elapsed != lastSecondsElapsed)
         {
             lastSecondsElapsed = elapsed;
-            broker.processCompletedAttempts();
 
             std::printf("[%3ds] attempts=%llu  completed=%llu  unwound=%llu"
                         "  aborted=%llu  pnl=%+lld ticks  kill=%s\n",

@@ -119,21 +119,13 @@ void AsyncLogger::stop() noexcept
 
 void AsyncLogger::loggerThreadLoop() noexcept
 {
-    LogRecord record;
-
     while (true)
     {
-        if (ring_.tryPop(record))
+        if (drainOnce())
+            continue;
+        if (stopRequested_.load(std::memory_order_acquire))
         {
-            writeRecordToFile(record);
-        }
-        else if (stopRequested_.load(std::memory_order_acquire))
-        {
-            // Drain any records that arrived between the last tryPop and the
-            // stop signal before exiting.
-            while (ring_.tryPop(record))
-                writeRecordToFile(record);
-
+            while (drainOnce()) {}
             break;
         }
         else
@@ -179,8 +171,56 @@ void AsyncLogger::pushRecord(LogRecord record) noexcept
 {
     // Drop instead of blocking: a context switch (~1–3 µs) is orders of
     // magnitude more expensive than a missed log entry on the hot path.
-    if (!ring_.tryPush(record)) [[unlikely]]
+    LogRing* ring = producerRing();
+    if (ring == nullptr || !ring->tryPush(record)) [[unlikely]]
         droppedLogCount_.fetch_add(1u, std::memory_order_relaxed);
+}
+
+AsyncLogger::LogRing* AsyncLogger::producerRing()
+{
+    static std::atomic<uint64_t> nextProducerId{ 1u };
+    thread_local const uint64_t producerId = nextProducerId.fetch_add(1u, std::memory_order_relaxed);
+    thread_local uint64_t cachedLoggerId = 0u;
+    thread_local LogRing* cachedRing = nullptr;
+    if (cachedLoggerId == loggerId_)
+        return cachedRing;
+
+    std::lock_guard<std::mutex> lock(producerMutex_);
+    const std::size_t count = producerCount_.load(std::memory_order_relaxed);
+    cachedRing = nullptr;
+    for (std::size_t producerIndex = 0u; producerIndex < count; ++producerIndex)
+    {
+        if (producerIds_[producerIndex] == producerId)
+        {
+            cachedRing = rings_[producerIndex].get();
+            break;
+        }
+    }
+    if (cachedRing == nullptr && count < kMaximumProducers)
+    {
+        rings_[count] = std::make_unique<LogRing>();
+        producerIds_[count] = producerId;
+        cachedRing = rings_[count].get();
+        producerCount_.store(count + 1u, std::memory_order_release);
+    }
+    cachedLoggerId = loggerId_;
+    return cachedRing;
+}
+
+bool AsyncLogger::drainOnce() noexcept
+{
+    bool consumed = false;
+    LogRecord record;
+    const std::size_t count = producerCount_.load(std::memory_order_acquire);
+    for (std::size_t producerIndex = 0u; producerIndex < count; ++producerIndex)
+    {
+        if (rings_[producerIndex]->tryPop(record))
+        {
+            writeRecordToFile(record);
+            consumed = true;
+        }
+    }
+    return consumed;
 }
 
 // ---------------------------------------------------------------------------
@@ -211,7 +251,7 @@ void AsyncLogger::logFatal(std::string_view message) noexcept
 {
     // Best-effort push: if the ring is full the fatal record is dropped.
     // We are aborting immediately after — data loss is acceptable here.
-    static_cast<void>(ring_.tryPush(LogRecord::build(LogSeverity::Fatal, message)));
+    pushRecord(LogRecord::build(LogSeverity::Fatal, message));
 
     // Guard against self-join: if logFatal() is somehow called from the logger
     // thread itself (e.g. via a signal handler), calling stop() would invoke
@@ -220,9 +260,7 @@ void AsyncLogger::logFatal(std::string_view message) noexcept
     if (loggerThread_.joinable() &&
         loggerThread_.get_id() == std::this_thread::get_id())
     {
-        LogRecord remainingRecord;
-        while (ring_.tryPop(remainingRecord))
-            writeRecordToFile(remainingRecord);
+        while (drainOnce()) {}
 
         if (outputFile_ != nullptr)
         {

@@ -1,25 +1,22 @@
 #pragma once
 
-// AsyncLogger.hpp — zero-syscall async logger for the hot path.
+// AsyncLogger.hpp — asynchronous logging with a separate SPSC ring per producer.
 //
 // Architecture:
-//   Producer thread (hot path) calls logInfo() etc.
-//     → constructs a LogRecord (snprintf into 192-byte fixed buffer)
-//     → pushes it into SpscRing<LogRecord, 4096>   (~10–20 ns ring push)
-//     → returns immediately — zero file I/O, zero syscalls on hot path.
+//   Producer threads build fixed-size records and enqueue them in their own rings.
+//   Plain messages are copied; formatted messages use snprintf on the producer.
 //
 //   Logger thread (background, cold path):
-//     → drains the ring continuously
+//     → drains all producer rings round-robin, preserving FIFO within each ring
 //     → formats each record as a human-readable line
 //     → writes to the output file via fprintf
 //
-// Ring full behaviour: the record is dropped and the drop counter is
-// incremented.  A context switch (~1–3 µs) costs more than any missed log
-// on an HFT hot path; dropping is always preferred over stalling.
+// Full rings and exhausted producer capacity drop records and increment a counter.
+// Eight distinct producers are supported over the logger lifetime; slots are not recycled.
 //
 // Thread-safety model:
-//   log*() methods — safe to call from ONE producer thread only (SPSC ring).
-//   start() / stop() — call from the owner/control thread, not the producer.
+//   log*() methods — each producer thread has a separate SPSC ring.
+//   start() / stop() — one lifecycle owner; stop/join producers before stop().
 //   logFatal()       — pushes the record (best-effort), drains the ring, then
 //                      std::abort().  Safe even if called from the logger
 //                      thread itself (no self-join).
@@ -28,6 +25,9 @@
 #include "harness/inc/SpscRing.hpp"
 
 #include <atomic>
+#include <array>
+#include <memory>
+#include <mutex>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -38,9 +38,16 @@ namespace arbitrage::harness {
 class AsyncLogger
 {
     static constexpr std::size_t kRingCapacity = 4096u;
+    static constexpr std::size_t kMaximumProducers = 8u;
+    using LogRing = SpscRing<LogRecord, kRingCapacity>;
 
     std::string                        outputFilePath_;
-    SpscRing<LogRecord, kRingCapacity> ring_;
+    inline static std::atomic<uint64_t> nextLoggerId_{ 1u };
+    const uint64_t loggerId_{ nextLoggerId_.fetch_add(1u, std::memory_order_relaxed) };
+    std::array<std::unique_ptr<LogRing>, kMaximumProducers> rings_{};
+    std::array<uint64_t, kMaximumProducers> producerIds_{};
+    std::atomic<std::size_t> producerCount_{ 0u };
+    std::mutex producerMutex_;
     std::atomic<bool>                  stopRequested_{ false };
     std::atomic<uint64_t>              droppedLogCount_{ 0u };
     std::thread                        loggerThread_;
@@ -48,6 +55,8 @@ class AsyncLogger
 
     // Runs on the logger thread — drains ring and writes records to file.
     void loggerThreadLoop() noexcept;
+    [[nodiscard]] LogRing* producerRing();
+    [[nodiscard]] bool drainOnce() noexcept;
 
     // Formats and writes one record as a text line (logger thread only).
     void writeRecordToFile(const LogRecord& record) noexcept;
@@ -68,7 +77,7 @@ public:
     // Must be called exactly once before any log*() call.
     void start();
 
-    // Signals the logger thread to stop, drains all remaining records, joins
+    // Call after producers stop logging. Drains all rings, joins
     // the thread, flushes and closes the file.  Safe to call multiple times
     // (idempotent after the first call).
     void stop() noexcept;
@@ -80,9 +89,8 @@ public:
     // -----------------------------------------------------------------------
     // Hot-path log functions — called from the producer thread.
     //
-    // Cost per call: ~30–60 ns for snprintf (message formatting) +
-    //                ~10–20 ns for the ring push.
-    //                Zero syscalls, zero file I/O on the calling thread.
+    // First use registers and allocates a producer ring. Subsequent calls use
+    // a TLS cache; formatting and timestamp costs depend on the platform.
     // -----------------------------------------------------------------------
     void logDebug  (std::string_view message) noexcept;
     void logInfo   (std::string_view message) noexcept;

@@ -3,7 +3,10 @@
 #include "harness/inc/AsyncLogger.hpp"
 
 #include <chrono>
+#include <array>
+#include <barrier>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -173,6 +176,101 @@ TEST(AsyncLogger, OneMillionLogCallsAreFullyAccountedForWithNoSilentLoss)
         << "every record must be either on disk or counted as dropped — "
            "no silent loss allowed (on_disk=" << linesOnDisk
         << ", dropped=" << droppedCount << ")";
+}
+
+TEST(AsyncLogger, ConcurrentProducersPreservePerProducerOrderAndAccountForEveryMessage)
+{
+    const std::string filePath{ "/tmp/arbitrage_test_concurrent_logging.log" };
+    constexpr std::size_t kProducerCount = 3u;
+    constexpr int kMessagesPerProducer = 10'000;
+    AsyncLogger logger{ filePath };
+    logger.start();
+    std::barrier startGate{ static_cast<std::ptrdiff_t>(kProducerCount + 1u) };
+    std::array<std::thread, kProducerCount> producers;
+    for (std::size_t producerIndex = 0u; producerIndex < kProducerCount; ++producerIndex)
+    {
+        producers[producerIndex] = std::thread([&, producerIndex]()
+        {
+            startGate.arrive_and_wait();
+            for (int messageIndex = 0; messageIndex < kMessagesPerProducer; ++messageIndex)
+                logger.logInfoFormatted("producer=%zu sequence=%d", producerIndex, messageIndex);
+        });
+    }
+    startGate.arrive_and_wait();
+    for (auto& producer : producers)
+        producer.join();
+    logger.stop();
+
+    std::array<int, kProducerCount> previousSequence;
+    previousSequence.fill(-1);
+    std::ifstream input{ filePath };
+    std::string line;
+    uint64_t records = 0u;
+    while (std::getline(input, line))
+    {
+        const auto marker = line.find("producer=");
+        ASSERT_NE(marker, std::string::npos);
+        std::size_t producerIndex = kProducerCount;
+        int sequence = -1;
+        ASSERT_EQ(std::sscanf(line.c_str() + marker, "producer=%zu sequence=%d",
+                              &producerIndex, &sequence), 2);
+        ASSERT_LT(producerIndex, kProducerCount);
+        EXPECT_GT(sequence, previousSequence[producerIndex]);
+        EXPECT_LT(sequence, kMessagesPerProducer);
+        previousSequence[producerIndex] = sequence;
+        ++records;
+    }
+    EXPECT_EQ(records + logger.droppedLogCount(), kProducerCount * kMessagesPerProducer);
+}
+
+TEST(AsyncLogger, ProducerExitPreservesQueuedMessagesAndCapacityOverflowIsCounted)
+{
+    const std::string filePath{ "/tmp/arbitrage_test_producer_limit.log" };
+    AsyncLogger logger{ filePath };
+    logger.start();
+    for (int producerIndex = 0; producerIndex < 9; ++producerIndex)
+    {
+        std::thread producer([&]() { logger.logInfo("producer_message"); });
+        producer.join();
+    }
+    logger.stop();
+    EXPECT_EQ(countLinesInFile(filePath), 8u);
+    EXPECT_EQ(logger.droppedLogCount(), 1u);
+}
+
+TEST(AsyncLogger, AlternatingLoggerInstancesReuseTheirProducerRegistrations)
+{
+    AsyncLogger first{ "/tmp/arbitrage_test_first_logger.log" };
+    AsyncLogger second{ "/tmp/arbitrage_test_second_logger.log" };
+    first.start();
+    second.start();
+    for (int messageIndex = 0; messageIndex < 20; ++messageIndex)
+    {
+        first.logInfo("first");
+        second.logInfo("second");
+    }
+    first.stop();
+    second.stop();
+    EXPECT_EQ(countLinesInFile("/tmp/arbitrage_test_first_logger.log"), 20u);
+    EXPECT_EQ(countLinesInFile("/tmp/arbitrage_test_second_logger.log"), 20u);
+    EXPECT_EQ(first.droppedLogCount(), 0u);
+    EXPECT_EQ(second.droppedLogCount(), 0u);
+}
+
+TEST(AsyncLogger, ReconstructedLoggerDoesNotUseStaleProducerRing)
+{
+    const std::string filePath{ "/tmp/arbitrage_test_reconstructed_logger.log" };
+    std::optional<AsyncLogger> logger;
+    for (int instanceIndex = 0; instanceIndex < 3; ++instanceIndex)
+    {
+        logger.emplace(filePath);
+        logger->start();
+        logger->logInfo("fresh_instance");
+        logger->stop();
+        EXPECT_EQ(countLinesInFile(filePath), 1u);
+        EXPECT_EQ(logger->droppedLogCount(), 0u);
+        logger.reset();
+    }
 }
 
 TEST(AsyncLogger, LogFatalAbortsTheProcess)
