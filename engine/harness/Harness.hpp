@@ -32,12 +32,13 @@ namespace arbitrage::harness {
 
 // Calibrates the CPU clock, opens the log file, opens the recording file, and
 // starts both background threads.
-// Call exactly once at engine startup before any hot-path code runs.
+// One lifecycle owner: initialize before workers start; reinitialize only after shutdown.
 void initializeHarness(std::string_view logOutputPath,
                        std::string_view recordingOutputDirectory);
 
-// Drains both rings, closes both files, and joins both background threads.
-// Call once at engine shutdown.  Idempotent.
+// Stop/join all producers and finish component access before calling this.
+// Drains queues, joins background threads, and destroys logger and recorder. Idempotent.
+// Lifecycle calls and component access must not overlap; cached references become invalid.
 void shutdownHarness() noexcept;
 
 // ---------------------------------------------------------------------------
@@ -46,11 +47,13 @@ void shutdownHarness() noexcept;
 
 // Returns a reference to a process-wide LatencyHistogram identified by name.
 // Creates the histogram on the first call for a given name.
-// Intended for startup use — not safe to call concurrently for the same name.
+// Concurrent lookup/insertion is synchronized. Cache the reference at startup:
+// every lookup takes a mutex; creation allocates, existing-name lookup does not copy the name.
+// Named histograms survive harness shutdown and remain valid until process teardown.
 [[nodiscard]] LatencyHistogram& globalHistogram(std::string_view histogramName);
 
 // ---------------------------------------------------------------------------
-// Engine-wide component accessors (valid after initializeHarness())
+// Component accessors: valid between initialization and shutdown; misuse aborts in Release too.
 // ---------------------------------------------------------------------------
 
 [[nodiscard]] AsyncLogger&        getGlobalLogger()   noexcept;

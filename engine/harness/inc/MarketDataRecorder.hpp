@@ -26,6 +26,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -36,10 +37,11 @@ namespace arbitrage::harness {
 class MarketDataRecorder
 {
     static constexpr std::size_t kRingCapacity = 8192u;
+    using RecordRing = SpscRing<RawMessageRecord, kRingCapacity>;
 
     std::string                               outputDirectoryPath_;
     std::string                               currentRecordingFilePath_;
-    SpscRing<RawMessageRecord, kRingCapacity> ring_;
+    std::unique_ptr<RecordRing>               ring_;
     std::atomic<bool>                         stopRequested_{ false };
     std::atomic<uint64_t>                     recordsWrittenCount_{ 0u };
     std::atomic<uint64_t>                     droppedMessageCount_{ 0u };
@@ -101,7 +103,7 @@ public:
     MarketDataReplayReader(const MarketDataReplayReader&)            = delete;
     MarketDataReplayReader& operator=(const MarketDataReplayReader&) = delete;
 
-    // Returns false if the file could not be opened.
+    // Returns false if the file could not be opened or sized as a regular file.
     // Always check isValid() after construction before calling readNextRecord().
     [[nodiscard]] bool isValid() const noexcept { return inputFile_ != nullptr; }
 

@@ -168,6 +168,7 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/LatencyProbeTests.cpp
     engine/validation/src/LogRecordTests.cpp
     engine/validation/src/AsyncLoggerTests.cpp
+    engine/validation/src/HarnessTests.cpp
     engine/validation/src/MarketDataRecorderTests.cpp
     engine/validation/src/TlsConnectionTests.cpp
     engine/validation/src/WebSocketClientTests.cpp

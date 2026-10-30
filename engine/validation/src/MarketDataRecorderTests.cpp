@@ -3,6 +3,9 @@
 #include "harness/inc/MarketDataRecorder.hpp"
 
 #include <cstring>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 
@@ -10,12 +13,109 @@
 // replay reader byte-for-byte correctness, record counting, rewind, and the
 // total-accounting invariant (written + dropped == total sent).
 //
-// MarketDataRecorder contains an ~8 MB ring buffer: tests allocate it on the
-// heap via std::make_unique to avoid overflowing the test thread's stack.
+// The recorder owns its large ring on the heap, independently of object placement.
 
 using arbitrage::harness::MarketDataRecorder;
 using arbitrage::harness::MarketDataReplayReader;
 using arbitrage::harness::RawMessageRecord;
+
+namespace {
+
+struct TemporaryReplayFile
+{
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("arbitrage_replay_" + std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()) + ".bin");
+
+    ~TemporaryReplayFile()
+    {
+        std::error_code error;
+        std::filesystem::remove(path, error);
+    }
+};
+
+}
+
+TEST(MarketDataRecorder, StackConstructionKeepsRingStorageOffStack)
+{
+    static_assert(sizeof(MarketDataRecorder) < 4096u);
+    MarketDataRecorder recorder{ "/tmp" };
+    recorder.start();
+    recorder.recordMessage("stack_constructed_recorder");
+    recorder.stop();
+    EXPECT_EQ(recorder.recordsWrittenCount(), 1u);
+}
+
+TEST(MarketDataReplayReader, CountsSparseRecordingBeyondTwoGiBAndKeepsReadPosition)
+{
+    TemporaryReplayFile file;
+    RawMessageRecord expected{};
+    expected.messageLengthBytes = 1u;
+    expected.rawMessageBytes[0] = 'X';
+    {
+        std::ofstream output{ file.path, std::ios::binary };
+        ASSERT_TRUE(output);
+        output.write(reinterpret_cast<const char*>(&expected), sizeof(expected));
+        ASSERT_TRUE(output);
+    }
+    constexpr uint64_t kFileSize = (uint64_t{ 1u } << 31u) + 12345u;
+    std::error_code error;
+    std::filesystem::resize_file(file.path, kFileSize, error);
+    ASSERT_FALSE(error) << error.message();
+
+    MarketDataReplayReader reader{ file.path.string() };
+    ASSERT_TRUE(reader.isValid());
+    EXPECT_EQ(reader.totalRecordCount(), kFileSize / sizeof(RawMessageRecord));
+    RawMessageRecord actual{};
+    ASSERT_TRUE(reader.readNextRecord(actual));
+    EXPECT_EQ(actual.messageLengthBytes, 1u);
+    EXPECT_EQ(actual.rawMessageBytes[0], 'X');
+    reader.rewind();
+    ASSERT_TRUE(reader.readNextRecord(actual));
+    EXPECT_EQ(actual.rawMessageBytes[0], 'X');
+}
+
+TEST(MarketDataReplayReader, CountsOnlyCompleteRecords)
+{
+    TemporaryReplayFile file;
+    {
+        std::ofstream output{ file.path, std::ios::binary };
+        RawMessageRecord record{};
+        output.write(reinterpret_cast<const char*>(&record), sizeof(record));
+        output.put('X');
+        ASSERT_TRUE(output);
+    }
+    MarketDataReplayReader reader{ file.path.string() };
+    ASSERT_TRUE(reader.isValid());
+    EXPECT_EQ(reader.totalRecordCount(), 1u);
+    RawMessageRecord record{};
+    EXPECT_TRUE(reader.readNextRecord(record));
+    EXPECT_FALSE(reader.readNextRecord(record));
+}
+
+TEST(MarketDataReplayReader, EmptyRegularFileIsValid)
+{
+    TemporaryReplayFile file;
+    { std::ofstream output{ file.path, std::ios::binary }; ASSERT_TRUE(output); }
+    MarketDataReplayReader reader{ file.path.string() };
+    EXPECT_TRUE(reader.isValid());
+    EXPECT_EQ(reader.totalRecordCount(), 0u);
+    RawMessageRecord record{};
+    EXPECT_FALSE(reader.readNextRecord(record));
+}
+
+TEST(MarketDataReplayReader, RejectsMissingFilesAndDirectories)
+{
+    TemporaryReplayFile missing;
+    MarketDataReplayReader missingReader{ missing.path.string() };
+    EXPECT_FALSE(missingReader.isValid());
+    MarketDataReplayReader directoryReader{ std::filesystem::temp_directory_path().string() };
+    EXPECT_FALSE(directoryReader.isValid());
+    EXPECT_EQ(directoryReader.totalRecordCount(), 0u);
+    RawMessageRecord record{};
+    EXPECT_FALSE(directoryReader.readNextRecord(record));
+    directoryReader.rewind();
+}
 
 // ---------------------------------------------------------------------------
 

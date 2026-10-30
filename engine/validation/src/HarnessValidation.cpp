@@ -104,8 +104,6 @@ int main()
     // -----------------------------------------------------------------------
     printSection("STARTING LOGGER AND RECORDER");
 
-    // MarketDataRecorder embeds SpscRing<RawMessageRecord, 8192> (~8.5 MB).
-    // Heap-allocate via unique_ptr — never place on the stack.
     auto logger   = std::make_unique<AsyncLogger>("/tmp/harness_validation.log");
     auto recorder = std::make_unique<MarketDataRecorder>("/tmp");
 

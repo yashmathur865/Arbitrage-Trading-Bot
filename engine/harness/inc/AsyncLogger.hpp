@@ -48,7 +48,7 @@ class AsyncLogger
     std::array<uint64_t, kMaximumProducers> producerIds_{};
     std::atomic<std::size_t> producerCount_{ 0u };
     std::mutex producerMutex_;
-    std::atomic<bool>                  stopRequested_{ false };
+    std::atomic<bool>                  stopRequested_{ true };
     std::atomic<uint64_t>              droppedLogCount_{ 0u };
     std::thread                        loggerThread_;
     std::FILE*                         outputFile_{ nullptr };
@@ -82,7 +82,7 @@ public:
     // (idempotent after the first call).
     void stop() noexcept;
 
-    // Number of records dropped because the ring was full at push time.
+    // Records dropped due to queue/capacity limits or logging outside start/stop.
     // Monotonically increasing; safe to read from any thread.
     [[nodiscard]] uint64_t droppedLogCount() const noexcept;
 

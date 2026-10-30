@@ -22,8 +22,7 @@ using arbitrage::harness::MarketDataRecorder;
 
 TEST(IoThread, ConstructionDoesNotCrash)
 {
-    // IoThread and the objects it depends on contain large embedded ring buffers
-    // (HotRing ≈ 2.7 MB, MarketDataRecorder ≈ 8.5 MB) — heap-allocate all of them.
+    // HotRing embeds about 2.7 MB of storage; recorder and logger heap-own their rings.
     auto hotRing  = std::make_unique<IoThread::HotRing>();
     auto recorder = std::make_unique<MarketDataRecorder>("/tmp");
     auto logger   = std::make_unique<AsyncLogger>("/tmp/io_thread_construction_test.log");

@@ -142,6 +142,11 @@ void AsyncLogger::loggerThreadLoop() noexcept
 
 void AsyncLogger::writeRecordToFile(const LogRecord& record) noexcept
 {
+    if (outputFile_ == nullptr)
+    {
+        droppedLogCount_.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
     char timestampBuffer[40];
     formatWallClockTimestamp(record.wallClockTimestampNanoseconds,
                              timestampBuffer,
@@ -169,6 +174,11 @@ uint64_t AsyncLogger::droppedLogCount() const noexcept
 
 void AsyncLogger::pushRecord(LogRecord record) noexcept
 {
+    if (stopRequested_.load(std::memory_order_acquire))
+    {
+        droppedLogCount_.fetch_add(1u, std::memory_order_relaxed);
+        return;
+    }
     // Drop instead of blocking: a context switch (~1–3 µs) is orders of
     // magnitude more expensive than a missed log entry on the hot path.
     LogRing* ring = producerRing();
@@ -249,9 +259,11 @@ void AsyncLogger::logError(std::string_view message) noexcept
 
 void AsyncLogger::logFatal(std::string_view message) noexcept
 {
+    const LogRecord fatalRecord = LogRecord::build(LogSeverity::Fatal, message);
+    std::fprintf(stderr, "FATAL AsyncLogger: %s\n", fatalRecord.message);
     // Best-effort push: if the ring is full the fatal record is dropped.
     // We are aborting immediately after — data loss is acceptable here.
-    pushRecord(LogRecord::build(LogSeverity::Fatal, message));
+    pushRecord(fatalRecord);
 
     // Guard against self-join: if logFatal() is somehow called from the logger
     // thread itself (e.g. via a signal handler), calling stop() would invoke

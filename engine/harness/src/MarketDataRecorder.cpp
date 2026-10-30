@@ -6,6 +6,13 @@
 #include <chrono>
 #include <cstring>
 #include <ctime>
+#include <sys/stat.h>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace arbitrage::harness {
 
@@ -44,6 +51,7 @@ namespace {
 
 MarketDataRecorder::MarketDataRecorder(std::string_view outputDirectoryPath)
     : outputDirectoryPath_{ outputDirectoryPath }
+    , ring_{ std::make_unique<RecordRing>() }
 {}
 
 MarketDataRecorder::~MarketDataRecorder()
@@ -106,14 +114,14 @@ void MarketDataRecorder::recorderThreadLoop() noexcept
 
     while (true)
     {
-        if (ring_.tryPop(record))
+        if (ring_->tryPop(record))
         {
             writeRecordToFile(record);
         }
         else if (stopRequested_.load(std::memory_order_acquire))
         {
             // Drain records that arrived between the last tryPop and the stop signal.
-            while (ring_.tryPop(record))
+            while (ring_->tryPop(record))
                 writeRecordToFile(record);
 
             break;
@@ -157,7 +165,7 @@ void MarketDataRecorder::recordMessage(std::string_view rawMessageBytes) noexcep
     record.wasTruncated       = (rawMessageBytes.size() > RawMessageRecord::kMaximumRawMessageBytes);
     std::memcpy(record.rawMessageBytes, rawMessageBytes.data(), copyLength);
 
-    if (!ring_.tryPush(record)) [[unlikely]]
+    if (!ring_->tryPush(record)) [[unlikely]]
         droppedMessageCount_.fetch_add(1u, std::memory_order_relaxed);
 }
 
@@ -196,14 +204,24 @@ MarketDataReplayReader::MarketDataReplayReader(std::string_view binaryFilePath)
         return;
     }
 
-    // Compute total record count from file size.
-    std::fseek(inputFile_, 0L, SEEK_END);
-    const long fileSizeBytes = std::ftell(inputFile_);
-    std::rewind(inputFile_);
-
-    totalRecordCount_ = (fileSizeBytes >= 0)
-        ? static_cast<uint64_t>(fileSizeBytes) / sizeof(RawMessageRecord)
-        : 0u;
+#ifdef _WIN32
+    struct _stat64 fileStatus{};
+    const bool sizeAvailable = ::_fstat64(::_fileno(inputFile_), &fileStatus) == 0 &&
+                               (fileStatus.st_mode & _S_IFMT) == _S_IFREG;
+#else
+    struct stat fileStatus{};
+    static_assert(sizeof(fileStatus.st_size) >= sizeof(int64_t));
+    const bool sizeAvailable = ::fstat(::fileno(inputFile_), &fileStatus) == 0 &&
+                               S_ISREG(fileStatus.st_mode);
+#endif
+    if (!sizeAvailable || fileStatus.st_size < 0)
+    {
+        std::fprintf(stderr, "MarketDataReplayReader: cannot size recording file\n");
+        std::fclose(inputFile_);
+        inputFile_ = nullptr;
+        return;
+    }
+    totalRecordCount_ = static_cast<uint64_t>(fileStatus.st_size) / sizeof(RawMessageRecord);
 }
 
 MarketDataReplayReader::~MarketDataReplayReader()

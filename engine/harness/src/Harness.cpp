@@ -1,6 +1,8 @@
 #include "harness/Harness.hpp"
 
 #include <cassert>
+#include <cstdlib>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -11,7 +13,7 @@ namespace arbitrage::harness {
 // ---------------------------------------------------------------------------
 // Process-wide singletons — constructed by initializeHarness().
 // std::unique_ptr because AsyncLogger and MarketDataRecorder are neither
-// copyable nor movable (they embed large SpscRing arrays and std::atomic members).
+// copyable nor movable (they own worker threads, ring storage and atomic members).
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -20,7 +22,17 @@ std::unique_ptr<AsyncLogger>        sGlobalLogger;
 std::unique_ptr<MarketDataRecorder> sGlobalRecorder;
 
 std::mutex sHistogramMutex;
-std::unordered_map<std::string, std::unique_ptr<LatencyHistogram>> sGlobalHistograms;
+struct HistogramNameHash
+{
+    using is_transparent = void;
+
+    std::size_t operator()(std::string_view name) const noexcept
+    {
+        return std::hash<std::string_view>{}(name);
+    }
+};
+std::unordered_map<std::string, std::unique_ptr<LatencyHistogram>,
+                   HistogramNameHash, std::equal_to<>> sGlobalHistograms;
 
 }  // namespace
 
@@ -29,6 +41,11 @@ std::unordered_map<std::string, std::unique_ptr<LatencyHistogram>> sGlobalHistog
 void initializeHarness(std::string_view logOutputPath,
                        std::string_view recordingOutputDirectory)
 {
+    if (sGlobalLogger != nullptr || sGlobalRecorder != nullptr)
+    {
+        std::fputs("initializeHarness: harness is already initialized\n", stderr);
+        std::abort();
+    }
     calibrateCpuClock();
 
     sGlobalLogger   = std::make_unique<AsyncLogger>(logOutputPath);
@@ -42,9 +59,15 @@ void shutdownHarness() noexcept
 {
     // Stop recorder first — logger may still be needed to report any shutdown events.
     if (sGlobalRecorder != nullptr)
+    {
         sGlobalRecorder->stop();
+        sGlobalRecorder.reset();
+    }
     if (sGlobalLogger != nullptr)
+    {
         sGlobalLogger->stop();
+        sGlobalLogger.reset();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -53,13 +76,13 @@ LatencyHistogram& globalHistogram(std::string_view histogramName)
 {
     std::lock_guard<std::mutex> lock(sHistogramMutex);
 
-    const std::string key{ histogramName };
-    const auto iterator = sGlobalHistograms.find(key);
+    const auto iterator = sGlobalHistograms.find(histogramName);
     if (iterator != sGlobalHistograms.end())
         return *iterator->second;
 
     auto [insertedIterator, wasInserted] =
-        sGlobalHistograms.emplace(key, std::make_unique<LatencyHistogram>(histogramName));
+        sGlobalHistograms.emplace(std::string{ histogramName },
+                      std::make_unique<LatencyHistogram>(histogramName));
     return *insertedIterator->second;
 }
 
@@ -67,15 +90,21 @@ LatencyHistogram& globalHistogram(std::string_view histogramName)
 
 AsyncLogger& getGlobalLogger() noexcept
 {
-    assert(sGlobalLogger != nullptr
-           && "getGlobalLogger() called before initializeHarness()");
+    if (sGlobalLogger == nullptr)
+    {
+        std::fputs("getGlobalLogger: harness is not initialized or has shut down\n", stderr);
+        std::abort();
+    }
     return *sGlobalLogger;
 }
 
 MarketDataRecorder& getGlobalRecorder() noexcept
 {
-    assert(sGlobalRecorder != nullptr
-           && "getGlobalRecorder() called before initializeHarness()");
+    if (sGlobalRecorder == nullptr)
+    {
+        std::fputs("getGlobalRecorder: harness is not initialized or has shut down\n", stderr);
+        std::abort();
+    }
     return *sGlobalRecorder;
 }
 

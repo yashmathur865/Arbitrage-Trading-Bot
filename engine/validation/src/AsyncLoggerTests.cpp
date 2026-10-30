@@ -273,6 +273,33 @@ TEST(AsyncLogger, ReconstructedLoggerDoesNotUseStaleProducerRing)
     }
 }
 
+TEST(AsyncLogger, LoggingBeforeStartAndAfterStopIsCountedAsDropped)
+{
+    const std::string filePath{ "/tmp/arbitrage_test_inactive_logger.log" };
+    AsyncLogger logger{ filePath };
+    logger.logInfo("before_start");
+    EXPECT_EQ(logger.droppedLogCount(), 1u);
+    logger.start();
+    logger.logInfo("active");
+    logger.stop();
+    logger.logInfo("after_stop");
+    logger.logInfoFormatted("after_stop=%d", 42);
+    EXPECT_EQ(logger.droppedLogCount(), 3u);
+    EXPECT_EQ(countLinesInFile(filePath), 1u);
+    EXPECT_TRUE(fileContainsSubstring(filePath, "active"));
+}
+
+TEST(AsyncLogger, FatalAfterStopStillReportsMessageAndAborts)
+{
+    ASSERT_DEATH(
+    {
+        AsyncLogger logger{ "/tmp/arbitrage_test_stopped_fatal.log" };
+        logger.start();
+        logger.stop();
+        logger.logFatal("fatal_after_stop");
+    }, "FATAL AsyncLogger: fatal_after_stop");
+}
+
 TEST(AsyncLogger, LogFatalAbortsTheProcess)
 {
     // GTest death tests spawn a child process.  The child calls logFatal(),
