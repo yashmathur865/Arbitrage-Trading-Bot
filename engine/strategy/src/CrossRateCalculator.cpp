@@ -1,23 +1,44 @@
 #include "strategy/inc/CrossRateCalculator.hpp"
 
-#include "exchange/inc/BinanceTypes.hpp"
+#include "exchange/inc/PrecisionTable.hpp"
+#include "strategy/inc/FeeConstants.hpp"
+
+#include <cstdint>
 
 namespace arbitrage::strategy {
 
 using namespace arbitrage::exchange;
 using namespace arbitrage::book;
 
+namespace {
+
+// numerator / denominator, taking the cheaper __int128 / int64_t path when the
+// denominator fits (the common case, and the only one at today's scales).
+[[nodiscard]] int64_t divideRatio(__int128 numerator, __int128 denominator) noexcept
+{
+    constexpr __int128 kInt64Max = INT64_MAX;
+    const __int128 quotient = (denominator <= kInt64Max)
+        ? numerator / static_cast<int64_t>(denominator)
+        : numerator / denominator;
+    return quotient > kInt64Max ? INT64_MAX : static_cast<int64_t>(quotient);
+}
+
+}  // namespace
+
 // ---------------------------------------------------------------------------
 // Direction A: USDT → ETH → BTC → USDT
 //
-// Net USDT ratio = (P_EBbid × P_BUbid) / P_EUask
+//   ratio_A = (P_EBbid × P_BUbid) / P_EUask
 //
-// In ticks:
+// In ticks, with U = USDT price scale (shared by BTCUSDT and ETHUSDT) and
+// Q = ETHBTC price scale:
+//
 //   ratio_A × kCrossRatePrecision
-//     = (ethBtcBid_ticks × btcUsdtBid_ticks × kPriceFactor_EthUsdt × kCrossRatePrecision)
-//       / (kPriceFactor_EthBtc × kPriceFactor_BtcUsdt × ethUsdtAsk_ticks)
+//     = (ethBtcBid × btcUsdtBid × U × kP) / (Q × U × ethUsdtAsk)
+//     = ethBtcBid × btcUsdtBid × (kP / Q) / ethUsdtAsk          — U cancels exactly
 //
-// Overflow: numerator reaches up to ~2×10^25 — requires __int128.
+// kP / Q is an exact integer because Q is a power of ten no larger than 10^8
+// and kP = 10^9.  The product reaches ~10^25 and needs __int128.
 // ---------------------------------------------------------------------------
 
 int64_t CrossRateCalculator::computeDirectionARatio(
@@ -31,34 +52,25 @@ int64_t CrossRateCalculator::computeDirectionARatio(
         return 0;
     }
 
-    // Pre-cancel constant factors before promoting to __int128:
-    //   original: num = ethBtcBid × btcUsdtBid × kF_EU(100) × kP(10^9)
-    //             den = kF_EB(10^6) × kF_BU(100) × ethUsdtAsk
-    //   cancel 10^8 from both sides → multiplier = 1,000 (= 10^11 / 10^8)
-    //
-    // Denominator is now a plain int64_t (max ~10^7), enabling the compiler
-    // to emit __int128 / int64_t rather than __int128 / __int128 (saves ~10–15 cycles).
+    const int64_t ethBtcPriceScale = precision().ethBtcPrice;
     const __int128 numerator =
         static_cast<__int128>(snapshot.ethBtcBestBidPriceTicks) *
         snapshot.btcUsdtBestBidPriceTicks *
-        1'000LL;  // = (kF_EU × kCrossRatePrecision) / (kF_EB × kF_BU)
+        (kCrossRatePrecision / ethBtcPriceScale);
 
-    const int64_t denominator = snapshot.ethUsdtBestAskPriceTicks;
-
-    return static_cast<int64_t>(numerator / denominator);
+    return divideRatio(numerator, snapshot.ethUsdtBestAskPriceTicks);
 }
 
 // ---------------------------------------------------------------------------
 // Direction B: BTC → ETH → USDT → BTC
 //
-// Net BTC ratio = P_EUbid / (P_EBack × P_BUask)
+//   ratio_B = P_EUbid / (P_EBask × P_BUask)
 //
 // In ticks:
-//   ratio_B × kCrossRatePrecision
-//     = (ethUsdtBid_ticks × kPriceFactor_EthBtc × kPriceFactor_BtcUsdt × kCrossRatePrecision)
-//       / (kPriceFactor_EthUsdt × ethBtcAsk_ticks × btcUsdtAsk_ticks)
 //
-// Overflow: numerator reaches up to ~5×10^25 — requires __int128.
+//   ratio_B × kCrossRatePrecision
+//     = (ethUsdtBid × Q × U × kP) / (U × ethBtcAsk × btcUsdtAsk)
+//     = ethUsdtBid × (Q × kP) / (ethBtcAsk × btcUsdtAsk)        — U cancels exactly
 // ---------------------------------------------------------------------------
 
 int64_t CrossRateCalculator::computeDirectionBRatio(
@@ -71,22 +83,17 @@ int64_t CrossRateCalculator::computeDirectionBRatio(
         return 0;
     }
 
-    // Pre-cancel constant factors:
-    //   original: num = ethUsdtBid × kF_EB(10^6) × kF_BU(100) × kP(10^9)
-    //             den = kF_EU(100) × ethBtcAsk × btcUsdtAsk
-    //   cancel 100 from both sides → multiplier = kF_EB × kP = 10^15
-    //
-    // Denominator = ethBtcAsk × btcUsdtAsk — fits in int64_t (max ~2×10^12).
+    const int64_t ethBtcPriceScale = precision().ethBtcPrice;
     const __int128 numerator =
         static_cast<__int128>(snapshot.ethUsdtBestBidPriceTicks) *
-        kPriceFactor_EthBtc *
-        kCrossRatePrecision;  // = 10^6 × 10^9 = 10^15 (after canceling kF_BU/kF_EU)
+        ethBtcPriceScale *
+        kCrossRatePrecision;
 
-    const int64_t denominator =
-        snapshot.ethBtcBestAskPriceTicks *
+    const __int128 denominator =
+        static_cast<__int128>(snapshot.ethBtcBestAskPriceTicks) *
         snapshot.btcUsdtBestAskPriceTicks;
 
-    return static_cast<int64_t>(numerator / denominator);
+    return divideRatio(numerator, denominator);
 }
 
 }  // namespace arbitrage::strategy

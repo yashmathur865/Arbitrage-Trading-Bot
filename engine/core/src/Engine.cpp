@@ -84,6 +84,7 @@ void Engine::start()
     // 5. Start the I/O thread on its dedicated core.
     // -----------------------------------------------------------------------
     ioThread_ = std::make_unique<IoThread>(*hotRing_, recorder, logger);
+    ioThread_->setRulesGuard(config_.rulesGuard_);
     ioThread_->start(config_.ioThreadCoreIndex);
     logger.logInfo("Engine: I/O thread started");
 
@@ -116,6 +117,11 @@ void Engine::setBroker(arbitrage::broker::LiveBroker* broker) noexcept
     // If hotThread_ already exists (called after start()), wire immediately.
     if (hotThread_)
         hotThread_->setBroker(broker);
+}
+
+void Engine::setRulesGuard(arbitrage::exchange::ExchangeRulesGuard* guard) noexcept
+{
+    config_.rulesGuard_ = guard;
 }
 
 // ---------------------------------------------------------------------------

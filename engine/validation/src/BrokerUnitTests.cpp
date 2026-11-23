@@ -732,16 +732,16 @@ TEST(LegRiskStateMachine, AllThreeLegs_DirectionA_Complete_ZeroInventory_Positiv
     machine.onOrderResult(makeFilledResult(333LL, 100'000LL));
     ASSERT_EQ(machine.state(), LegRiskStateMachine::State::Leg2Pending);
 
-    // Leg 2: SELL ETHBTC — sold 333 ETH, received BTC.
-    // cumulativeQuoteQty = 100 (1 BTC parsed at factor 100; lots = 100 × 1000 = 100,000).
-    machine.onOrderResult(makeFilledResult(333LL, 100LL));
+    // Leg 2: SELL ETHBTC — sold 333 ETH, received 1 BTC.
+    // The ETHBTC quote amount is BTC at the exact 1e-8 scale (1 BTC = 100,000,000).
+    machine.onOrderResult(makeFilledResult(333LL, 100'000'000LL));
     ASSERT_EQ(machine.state(), LegRiskStateMachine::State::Leg3Pending);
 
-    // Leg 3 request should be SELL BTCUSDT with the BTC lots received.
+    // Leg 3 request should be SELL BTCUSDT with the BTC received, in BTC lots.
     const OrderRequest& leg3 = machine.currentOrderRequest();
     EXPECT_EQ(leg3.symbolId, SymbolId::BtcUsdt);
     EXPECT_EQ(leg3.side, OrderSide::Sell);
-    EXPECT_EQ(leg3.quantityLots, 100'000LL);  // 100 × 1000 = 100,000 BTC lots
+    EXPECT_EQ(leg3.quantityLots, 100'000LL);  // 1 BTC = 100,000 lots
 
     // Leg 3: SELL BTCUSDT — sold 100,000 BTC lots, received 101,000 USDT ticks ($1,010).
     machine.onOrderResult(makeFilledResult(100'000LL, 101'000LL));
@@ -763,7 +763,7 @@ TEST(LegRiskStateMachine, Leg3Reject_DirectionA_UnwindsSellBtcUsdt_ZeroInventory
     ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
 
     machine.onOrderResult(makeFilledResult(333LL, 100'000LL));  // leg 1
-    machine.onOrderResult(makeFilledResult(333LL, 100LL));       // leg 2: got BTC
+    machine.onOrderResult(makeFilledResult(333LL, 100'000'000LL)); // leg 2: got 1 BTC
     ASSERT_EQ(machine.state(), LegRiskStateMachine::State::Leg3Pending);
 
     machine.onOrderResult(makeRejectedResult());  // leg 3 → Unwinding
@@ -794,7 +794,7 @@ TEST(LegRiskStateMachine, Complete_AutoResets_ForNextAttempt)
     ASSERT_TRUE(machine.attempt(makeProfitableOpportunityA(), makeTestSnapshot()));
 
     machine.onOrderResult(makeFilledResult(333LL, 100'000LL));
-    machine.onOrderResult(makeFilledResult(333LL, 100LL));
+    machine.onOrderResult(makeFilledResult(333LL, 100'000'000LL));
     machine.onOrderResult(makeFilledResult(100'000LL, 101'000LL));
     ASSERT_TRUE(machine.isComplete());
 
@@ -838,9 +838,8 @@ TEST(LegRiskStateMachine, Leg1Fill_DirectionB_DeductsBtcInventory)
     LegRiskStateMachine machine;
     ASSERT_TRUE(machine.attempt(makeProfitableOpportunityB(), makeTestSnapshot()));
 
-    // Bought 555 ETH lots; cumulativeQuoteQty = 5 (= 0.05 BTC × factor 100).
-    // BTC deducted = 5 × 1000 = 5,000 lots (0.05 BTC).
-    machine.onOrderResult(makeFilledResult(555LL, 5LL));
+    // Bought 555 ETH lots, spending 0.05 BTC = 5,000,000 (exact 1e-8 amount) = 5,000 BTC lots.
+    machine.onOrderResult(makeFilledResult(555LL, 5'000'000LL));
 
     EXPECT_EQ(machine.state(), LegRiskStateMachine::State::Leg2Pending);
     EXPECT_EQ(machine.netEthInventoryLots(), 555LL);
@@ -868,7 +867,7 @@ TEST(LegRiskStateMachine, Leg2PartialFill_DirectionA_UnwindsResidualEth_NotFullL
     OrderResult partialLeg2;
     partialLeg2.status                      = OrderStatus::PartiallyFilled;
     partialLeg2.executedQuantityLots        = 100LL;   // 100 of 333 ETH executed
-    partialLeg2.cumulativeQuoteQuantityTicks = 30LL;   // ~0.3 BTC received (factor 100)
+    partialLeg2.cumulativeQuoteQuantityTicks = 30'000'000LL;   // 0.3 BTC received (exact 1e-8 amount)
 
     machine.onOrderResult(partialLeg2);
 
@@ -914,11 +913,11 @@ TEST(LegRiskStateMachine, AllThreeLegs_DirectionB_Complete_PositivePnL)
     ASSERT_TRUE(machine.attempt(makeProfitableOpportunityB(), makeTestSnapshot()));
 
     // Leg 1: BUY ETHBTC — bought 100,000 ETH lots (10 ETH).
-    // Spent 50 BTC-ticks (= 0.05 BTC × factor 100 → 50,000 BTC lots).
-    machine.onOrderResult(makeFilledResult(100'000LL, 50LL));
+    // Spent 0.5 BTC = 50,000,000 (exact 1e-8 amount) = 50,000 BTC lots.
+    machine.onOrderResult(makeFilledResult(100'000LL, 50'000'000LL));
     ASSERT_EQ(machine.state(), LegRiskStateMachine::State::Leg2Pending);
     EXPECT_EQ(machine.netEthInventoryLots(), +100'000LL);
-    EXPECT_EQ(machine.netBtcInventoryLots(), -50'000LL);  // 50 × 1000
+    EXPECT_EQ(machine.netBtcInventoryLots(), -50'000LL);
 
     // Leg 2: SELL ETHUSDT — sold 100,000 ETH lots, received 3,000,000 USDT ticks ($30,000).
     machine.onOrderResult(makeFilledResult(100'000LL, 3'000'000LL));
@@ -933,7 +932,7 @@ TEST(LegRiskStateMachine, AllThreeLegs_DirectionB_Complete_PositivePnL)
     // For Direction B, Complete leaves a positive net BTC delta = profit.
     EXPECT_EQ(machine.netBtcInventoryLots(), +1'000LL);  // 51,000 - 50,000
 
-    // PnL = 1,000 × btcUsdtBidSnapshot / kQuantityFactor_BtcUsdt.
+    // PnL = 1,000 BTC lots × btcUsdtBidSnapshot / btcLot scale.
     // = 1,000 × 5,999,900 / 100,000 = 59,999 USDT ticks.
     EXPECT_GT(machine.realizedPnlUsdtTicks(), 0LL);
     EXPECT_EQ(machine.realizedPnlUsdtTicks(), 59'999LL);
@@ -1010,6 +1009,7 @@ TEST(OrderIoThread, AttemptSummaryIsTriviallyCopyable)
 // ===========================================================================
 
 #include "broker/inc/LiveBroker.hpp"
+#include "validation/inc/RulesTestSupport.hpp"
 
 TEST(LiveBroker, DefaultMetrics_AllZero)
 {
@@ -1043,6 +1043,8 @@ TEST(LiveBroker, AttemptTrade_Succeeds_IncrementsTotalAttempted)
     const BinanceAuthenticator auth{ "/tmp/lb_test_nonexistent.json" };
     KillSwitch::RiskLimits limits;
     LiveBroker broker{ auth, limits, true };
+    arbitrage::test::VerifiedGuard verified;
+    broker.setRulesGuard(verified.guard.get());
 
     EXPECT_TRUE(broker.attemptTrade(makeProfitableOpportunityA(), makeTestSnapshot()));
     EXPECT_EQ(broker.totalTradesAttempted(), 1u);
@@ -1057,6 +1059,8 @@ TEST(LiveBroker, AttemptTrade_RingFull_ReturnsFalse)
     KillSwitch::RiskLimits limits;
     limits.maximumTradesPerMinute = 0u;  // unlimited — we're testing ring backpressure
     LiveBroker broker{ auth, limits, true };
+    arbitrage::test::VerifiedGuard verified;
+    broker.setRulesGuard(verified.guard.get());
 
     // Fill the signal ring (kRingCapacity = 16).
     for (std::size_t slotIndex = 0u; slotIndex < OrderIoThread::kRingCapacity; ++slotIndex)

@@ -1,4 +1,5 @@
 #include "broker/inc/UserDataStreamClient.hpp"
+#include "broker/inc/OrderWireFormat.hpp"
 #include "network/inc/TlsConnection.hpp"
 #include "network/inc/WebSocketClient.hpp"
 
@@ -75,24 +76,14 @@ OrderStatus parseUdsOrderStatus(const std::string& status) noexcept
     return OrderStatus::LocalError;
 }
 
-// Parse a decimal quantity string to integer lots.
-int64_t parseDecimal(const std::string& str, int64_t factor) noexcept
+// Map an executionReport symbol ("s") to the engine's SymbolId.
+bool parseUdsSymbol(const std::string& symbol, arbitrage::exchange::SymbolId& out) noexcept
 {
-    if (str.empty()) return 0;
-    const char* ptr = str.c_str();
-    int64_t intPart = 0;
-    while (*ptr >= '0' && *ptr <= '9') intPart = intPart * 10 + (*ptr++ - '0');
-    int64_t result = intPart * factor;
-    if (*ptr != '.') return result;
-    ++ptr;
-    int64_t rem = factor;
-    while (*ptr >= '0' && *ptr <= '9' && rem > 1)
-    {
-        rem /= 10;
-        result += (*ptr - '0') * rem;
-        ++ptr;
-    }
-    return result;
+    using arbitrage::exchange::SymbolId;
+    if (symbol == "BTCUSDT") { out = SymbolId::BtcUsdt; return true; }
+    if (symbol == "ETHUSDT") { out = SymbolId::EthUsdt; return true; }
+    if (symbol == "ETHBTC")  { out = SymbolId::EthBtc;  return true; }
+    return false;
 }
 
 }  // namespace
@@ -231,9 +222,18 @@ void UserDataStreamClient::processMessage(
 
     // z = cumulative filled quantity (base asset string)
     // Z = cumulative quote quantity (quote asset string)
-    // Parse at factor 100 (same convention as BinanceOrderRestClient).
-    result.executedQuantityLots        = parseDecimal(extractField(messageData, messageLength, "z"), 10'000LL);
-    result.cumulativeQuoteQuantityTicks = parseDecimal(extractField(messageData, messageLength, "Z"), 100LL);
+    // Both are scaled by the symbol's precision-table entries, never a fixed factor.
+    arbitrage::exchange::SymbolId reportSymbol{};
+    if (!parseUdsSymbol(extractField(messageData, messageLength, "s"), reportSymbol))
+        return;   // not one of our three symbols
+
+    const OrderSide reportSide =
+        (extractField(messageData, messageLength, "S") == "SELL") ? OrderSide::Sell : OrderSide::Buy;
+
+    applyFilledAmounts(reportSymbol, reportSide,
+                       extractField(messageData, messageLength, "z"),
+                       extractField(messageData, messageLength, "Z"),
+                       result);
 
     onFill_(result);
 }

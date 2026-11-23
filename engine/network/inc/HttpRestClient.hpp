@@ -43,10 +43,18 @@ namespace detail {
 class HttpRestClient
 {
 public:
+    // Socket read/write timeout in ms applied to every call (0 = none, the default).
+    // The timeout bounds each read, not the whole response; callers that must never
+    // stall (the exchange-rules guard) also enforce an overall deadline themselves.
+    void setTimeoutMs(int timeoutMs) noexcept { timeoutMs_ = timeoutMs; }
+
     // Performs: TLS connect to hostname:443 → HTTP GET path → read body → close.
     // On any network or protocol failure returns statusCode = -1.
     [[nodiscard]] HttpResponse get(std::string_view hostname,
                                    std::string_view path) noexcept;
+
+private:
+    int timeoutMs_{ 0 };
 };
 
 }  // namespace arbitrage::network

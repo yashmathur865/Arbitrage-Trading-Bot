@@ -1,31 +1,11 @@
 #include "exchange/inc/BinanceDepthParser.hpp"
 
+#include "exchange/inc/DecimalString.hpp"
+#include "exchange/inc/PrecisionTable.hpp"
+
 #include <cstring>
 
 namespace arbitrage::exchange {
-
-// ---------------------------------------------------------------------------
-// Compile-time power-of-10 lookup table.
-// Used by decimalStringToTicks to replace the padding/truncation loops.
-// Index is the number of decimal places (0 = factor 1, 6 = factor 1,000,000).
-// ---------------------------------------------------------------------------
-namespace {
-
-constexpr int64_t kPowersOfTen[] = {
-    1LL,
-    10LL,
-    100LL,
-    1'000LL,
-    10'000LL,
-    100'000LL,
-    1'000'000LL,
-    10'000'000LL,
-    100'000'000LL,
-};
-constexpr std::size_t kMaxPowerOfTenIndex =
-    sizeof(kPowersOfTen) / sizeof(kPowersOfTen[0]) - 1u;
-
-}  // namespace
 
 // ---------------------------------------------------------------------------
 // parseResultToString
@@ -40,119 +20,23 @@ const char* parseResultToString(ParseResult result) noexcept
         case ParseResult::UnknownSymbol:     return "UnknownSymbol";
         case ParseResult::UnexpectedFormat:  return "UnexpectedFormat";
         case ParseResult::LevelsTruncated:   return "LevelsTruncated";
+        case ParseResult::PrecisionLoss:     return "PrecisionLoss";
     }
     return "UnknownParseResult";
 }
 
 // ---------------------------------------------------------------------------
-// decimalStringToTicks
-//
-// Algorithm (no floating-point):
-//   1. Split string at '.'.
-//   2. Parse integer part as int64_t.
-//   3. Parse fractional digits as int64_t.
-//   4. Compute requiredDecimalPlaces = log10(precisionFactor).
-//   5. If fractionalDigits < required: right-pad by multiplying by 10^(diff).
-//      If fractionalDigits > required: right-truncate by dividing by 10^(diff).
-//   6. result = integerPart * precisionFactor + adjustedFractionalPart.
+// decimalStringToTicks — compatibility wrapper over parseScaledDecimal.
+// Returns 0 on any malformed or overflowing input; digits beyond the scale are
+// truncated.  Hot-path code uses parseScaledDecimal directly so it can tell
+// truncation apart from an exact value.
 // ---------------------------------------------------------------------------
 
 [[nodiscard]] int64_t decimalStringToTicks(std::string_view decimalString,
                                            int64_t          precisionFactor) noexcept
 {
-    if (decimalString.empty() || precisionFactor <= 0)
-        return 0;
-
-    // -----------------------------------------------------------------------
-    // 1. Locate the decimal point.
-    // -----------------------------------------------------------------------
-    std::size_t dotPosition = decimalString.size();  // sentinel: no dot
-    for (std::size_t charIndex = 0u; charIndex < decimalString.size(); ++charIndex)
-    {
-        if (decimalString[charIndex] == '.')
-        {
-            dotPosition = charIndex;
-            break;
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // 2. Parse the integer part.
-    // -----------------------------------------------------------------------
-    int64_t integerPart = 0;
-    for (std::size_t charIndex = 0u; charIndex < dotPosition; ++charIndex)
-    {
-        const char digit = decimalString[charIndex];
-        if (digit < '0' || digit > '9')
-            return 0;  // malformed
-        integerPart = integerPart * 10 + (digit - '0');
-    }
-
-    // -----------------------------------------------------------------------
-    // 3. Compute required decimal places from precisionFactor using the
-    //    lookup table (avoids a division loop on every price/qty parse).
-    // -----------------------------------------------------------------------
-    int64_t requiredDecimalPlaces = 0;
-    {
-        for (std::size_t tableIndex = 0u; tableIndex <= kMaxPowerOfTenIndex; ++tableIndex)
-        {
-            if (kPowersOfTen[tableIndex] == precisionFactor)
-            {
-                requiredDecimalPlaces = static_cast<int64_t>(tableIndex);
-                break;
-            }
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // 4. Parse the fractional part (if the dot was present).
-    // -----------------------------------------------------------------------
-    int64_t fractionalPart        = 0;
-    int64_t actualDecimalPlaces   = 0;
-
-    if (dotPosition < decimalString.size())
-    {
-        const std::string_view fractionalDigits =
-            decimalString.substr(dotPosition + 1u);
-
-        actualDecimalPlaces = static_cast<int64_t>(fractionalDigits.size());
-
-        for (char digit : fractionalDigits)
-        {
-            if (digit < '0' || digit > '9')
-                return 0;  // malformed
-            fractionalPart = fractionalPart * 10 + (digit - '0');
-        }
-
-        // -------------------------------------------------------------------
-        // 5. Align fractional part to the required precision.
-        // -------------------------------------------------------------------
-        const int64_t placeDifference = actualDecimalPlaces - requiredDecimalPlaces;
-
-        if (placeDifference < 0)
-        {
-            // Fewer digits than required: right-pad (multiply by 10^|diff|).
-            // e.g. "50000.1" × 100 → fracPart=1, diff=-1 → 1 × 10 = 10.
-            const std::size_t paddingIndex =
-                static_cast<std::size_t>(-placeDifference);
-            if (paddingIndex <= kMaxPowerOfTenIndex)
-                fractionalPart *= kPowersOfTen[paddingIndex];
-            // else: extreme mismatch — fractionalPart stays as-is (truncated)
-        }
-        else if (placeDifference > 0)
-        {
-            // More digits than required: right-truncate (divide by 10^diff).
-            // e.g. "0.00000100" × 1000000 → fracPart=100, diff=2 → 100 / 100 = 1.
-            const std::size_t truncationIndex =
-                static_cast<std::size_t>(placeDifference);
-            if (truncationIndex <= kMaxPowerOfTenIndex)
-                fractionalPart /= kPowersOfTen[truncationIndex];
-            else
-                fractionalPart = 0;  // too many extra digits — truncate to zero
-        }
-    }
-
-    return integerPart * precisionFactor + fractionalPart;
+    const ScaledDecimal parsed = parseScaledDecimal(decimalString, precisionFactor);
+    return parsed.ok() ? parsed.value : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -161,45 +45,95 @@ const char* parseResultToString(ParseResult result) noexcept
 
 namespace {
 
-// Resolve SymbolId and precision factors from the "stream" field value.
-// Returns false if the symbol is not recognised.
-[[nodiscard]] bool resolveSymbol(
-    std::string_view streamName,
-    SymbolId&        symbolId,
-    int64_t&         pricePrecisionFactor,
-    int64_t&         quantityPrecisionFactor) noexcept
+// Resolve SymbolId from the "stream" field value.  The scales come from the
+// installed PrecisionTable, never from constants.
+[[nodiscard]] bool resolveSymbol(std::string_view streamName, SymbolId& symbolId) noexcept
 {
-    if (streamName.size() >= 8u &&
-        streamName[0]=='b' && streamName[1]=='t' && streamName[2]=='c' &&
-        streamName[3]=='u' && streamName[4]=='s' && streamName[5]=='d' &&
-        streamName[6]=='t' && streamName[7]=='@')
-    {
-        symbolId               = SymbolId::BtcUsdt;
-        pricePrecisionFactor    = kPriceFactor_BtcUsdt;
-        quantityPrecisionFactor = kQuantityFactor_BtcUsdt;
-        return true;
-    }
-    if (streamName.size() >= 8u &&
-        streamName[0]=='e' && streamName[1]=='t' && streamName[2]=='h' &&
-        streamName[3]=='u' && streamName[4]=='s' && streamName[5]=='d' &&
-        streamName[6]=='t' && streamName[7]=='@')
-    {
-        symbolId               = SymbolId::EthUsdt;
-        pricePrecisionFactor    = kPriceFactor_EthUsdt;
-        quantityPrecisionFactor = kQuantityFactor_EthUsdt;
-        return true;
-    }
-    if (streamName.size() >= 7u &&
-        streamName[0]=='e' && streamName[1]=='t' && streamName[2]=='h' &&
-        streamName[3]=='b' && streamName[4]=='t' && streamName[5]=='c' &&
-        streamName[6]=='@')
-    {
-        symbolId               = SymbolId::EthBtc;
-        pricePrecisionFactor    = kPriceFactor_EthBtc;
-        quantityPrecisionFactor = kQuantityFactor_EthBtc;
-        return true;
-    }
+    const auto startsWith = [&](std::string_view prefix) noexcept {
+        return streamName.size() >= prefix.size() &&
+               streamName.compare(0, prefix.size(), prefix) == 0;
+    };
+
+    if (startsWith("btcusdt@")) { symbolId = SymbolId::BtcUsdt; return true; }
+    if (startsWith("ethusdt@")) { symbolId = SymbolId::EthUsdt; return true; }
+    if (startsWith("ethbtc@"))  { symbolId = SymbolId::EthBtc;  return true; }
     return false;
+}
+
+// Converts one ["price","qty"] pair.  An inexact value is not rounded away:
+// the exchange is quoting finer than our scale, so the engine's assumptions
+// about this symbol no longer hold.
+[[nodiscard]] ParseResult convertLevel(
+    std::string_view priceString,
+    std::string_view quantityString,
+    int64_t          priceFactor,
+    int64_t          quantityFactor,
+    PriceLevel&      level) noexcept
+{
+    const ScaledDecimal price    = parseScaledDecimal(priceString,    priceFactor);
+    const ScaledDecimal quantity = parseScaledDecimal(quantityString, quantityFactor);
+
+    if (!price.ok() || !quantity.ok())
+        return ParseResult::UnexpectedFormat;
+    if (price.inexact || quantity.inexact)
+        return ParseResult::PrecisionLoss;
+
+    level.priceTicks   = price.value;
+    level.quantityLots = quantity.value;
+    return ParseResult::Success;
+}
+
+// Parses one side ("b" or "a").  Stops copying at kMaxPriceLevelsPerUpdate and
+// reports truncation; the caller must never apply a truncated update.
+[[nodiscard]] ParseResult parseSide(
+    simdjson::ondemand::array& levelsArray,
+    PriceLevel*                destination,
+    uint32_t&                  levelCount,
+    bool&                      truncated,
+    int64_t                    priceFactor,
+    int64_t                    quantityFactor) noexcept
+{
+    levelCount = 0u;
+    truncated  = false;
+
+    for (auto levelResult : levelsArray)
+    {
+        if (levelCount >= kMaxPriceLevelsPerUpdate)
+        {
+            truncated = true;
+            break;
+        }
+
+        simdjson::ondemand::array levelArray;
+        if (levelResult.get_array().get(levelArray) != simdjson::SUCCESS)
+            return ParseResult::UnexpectedFormat;
+
+        std::string_view priceString;
+        std::string_view quantityString;
+        int              elementIndex = 0;
+
+        for (auto elementResult : levelArray)
+        {
+            std::string_view elementString;
+            if (elementResult.get_string().get(elementString) != simdjson::SUCCESS)
+                return ParseResult::UnexpectedFormat;
+
+            if (elementIndex == 0)       priceString    = elementString;
+            else if (elementIndex == 1)  quantityString = elementString;
+            ++elementIndex;
+        }
+
+        if (elementIndex < 2)
+            return ParseResult::UnexpectedFormat;
+
+        const ParseResult levelResultCode = convertLevel(
+            priceString, quantityString, priceFactor, quantityFactor, destination[levelCount]);
+        if (levelResultCode != ParseResult::Success)
+            return levelResultCode;
+
+        ++levelCount;
+    }
+    return ParseResult::Success;
 }
 
 }  // namespace
@@ -226,9 +160,6 @@ ParseResult BinanceDepthParser::parseFrame(
     static_assert(kSimdjsonPaddingBytes >= simdjson::SIMDJSON_PADDING,
         "kSimdjsonPaddingBytes must be >= simdjson::SIMDJSON_PADDING");
 
-    // -----------------------------------------------------------------------
-    // Parse the JSON document (reuses parser_'s internal scratch space).
-    // -----------------------------------------------------------------------
     simdjson::ondemand::document doc;
     if (parser_.iterate(
             paddedJsonBuffer_,
@@ -237,39 +168,29 @@ ParseResult BinanceDepthParser::parseFrame(
         ).get(doc) != simdjson::SUCCESS)
         return ParseResult::InvalidJson;
 
-    // Force upfront type check: the root must be a JSON object.
-    // This catches documents that are valid JSON scalars/arrays (or non-JSON
-    // garbage that simdjson accepts lazily) before we try to access fields.
+    // The root must be a JSON object (catches valid scalars/arrays).
     simdjson::ondemand::object rootObject;
     if (doc.get_object().get(rootObject) != simdjson::SUCCESS)
         return ParseResult::InvalidJson;
 
-    // -----------------------------------------------------------------------
-    // Extract "stream" field to resolve symbol and precision factors.
     // Combined stream format: {"stream":"btcusdt@depth@100ms","data":{...}}
-    // -----------------------------------------------------------------------
     std::string_view streamName;
     if (rootObject["stream"].get(streamName) != simdjson::SUCCESS)
         return ParseResult::UnexpectedFormat;
 
     SymbolId symbolId;
-    int64_t  pricePrecisionFactor;
-    int64_t  quantityPrecisionFactor;
-
-    if (!resolveSymbol(streamName, symbolId, pricePrecisionFactor, quantityPrecisionFactor))
+    if (!resolveSymbol(streamName, symbolId))
         return ParseResult::UnknownSymbol;
 
-    // -----------------------------------------------------------------------
-    // Descend into the "data" sub-object.
-    // -----------------------------------------------------------------------
+    const PrecisionTable& scales         = precision();
+    const int64_t         priceFactor    = scales.priceFactor(symbolId);
+    const int64_t         quantityFactor = scales.quantityFactor(symbolId);
+
     simdjson::ondemand::object dataObject;
     if (rootObject["data"].get(dataObject) != simdjson::SUCCESS)
         return ParseResult::UnexpectedFormat;
 
-    // Skip "e" (event type, always "depthUpdate" for our subscription).
-    // Skip "s" (symbol string, already resolved from stream name).
-    // Access in document order for maximum simdjson ondemand efficiency.
-
+    // Fields are read in document order for simdjson ondemand efficiency.
     int64_t eventTimestampMs = 0;
     if (dataObject["E"].get(eventTimestampMs) != simdjson::SUCCESS)
         return ParseResult::UnexpectedFormat;
@@ -282,112 +203,122 @@ ParseResult BinanceDepthParser::parseFrame(
     if (dataObject["u"].get(finalUpdateId) != simdjson::SUCCESS)
         return ParseResult::UnexpectedFormat;
 
-    // -----------------------------------------------------------------------
-    // Parse bids array ("b"): each element is ["price_str", "qty_str"].
-    // -----------------------------------------------------------------------
     simdjson::ondemand::array bidsArray;
     if (dataObject["b"].get(bidsArray) != simdjson::SUCCESS)
         return ParseResult::UnexpectedFormat;
 
-    uint32_t bidLevelCount  = 0u;
-    bool     bidsTruncated  = false;
+    uint32_t    bidLevelCount = 0u;
+    bool        bidsTruncated = false;
+    ParseResult sideResult    = parseSide(bidsArray, destinationUpdate.bidLevels,
+                                          bidLevelCount, bidsTruncated,
+                                          priceFactor, quantityFactor);
+    if (sideResult != ParseResult::Success)
+        return sideResult;
 
-    for (auto levelResult : bidsArray)
-    {
-        if (bidLevelCount >= kMaxPriceLevelsPerUpdate)
-        {
-            bidsTruncated = true;
-            break;
-        }
-
-        simdjson::ondemand::array levelArray;
-        if (levelResult.get_array().get(levelArray) != simdjson::SUCCESS)
-            return ParseResult::UnexpectedFormat;
-
-        std::string_view priceString;
-        std::string_view quantityString;
-        int elementIndex = 0;
-
-        for (auto elementResult : levelArray)
-        {
-            std::string_view elementString;
-            if (elementResult.get_string().get(elementString) != simdjson::SUCCESS)
-                return ParseResult::UnexpectedFormat;
-
-            if (elementIndex == 0)       priceString    = elementString;
-            else if (elementIndex == 1)  quantityString = elementString;
-            ++elementIndex;
-        }
-
-        if (elementIndex < 2)
-            return ParseResult::UnexpectedFormat;
-
-        PriceLevel& level        = destinationUpdate.bidLevels[bidLevelCount++];
-        level.priceTicks         = decimalStringToTicks(priceString,    pricePrecisionFactor);
-        level.quantityLots       = decimalStringToTicks(quantityString, quantityPrecisionFactor);
-    }
-
-    // -----------------------------------------------------------------------
-    // Parse asks array ("a"): same structure as bids.
-    // -----------------------------------------------------------------------
     simdjson::ondemand::array asksArray;
     if (dataObject["a"].get(asksArray) != simdjson::SUCCESS)
         return ParseResult::UnexpectedFormat;
 
     uint32_t askLevelCount = 0u;
     bool     asksTruncated = false;
+    sideResult = parseSide(asksArray, destinationUpdate.askLevels,
+                           askLevelCount, asksTruncated,
+                           priceFactor, quantityFactor);
+    if (sideResult != ParseResult::Success)
+        return sideResult;
 
-    for (auto levelResult : asksArray)
-    {
-        if (askLevelCount >= kMaxPriceLevelsPerUpdate)
-        {
-            asksTruncated = true;
-            break;
-        }
-
-        simdjson::ondemand::array levelArray;
-        if (levelResult.get_array().get(levelArray) != simdjson::SUCCESS)
-            return ParseResult::UnexpectedFormat;
-
-        std::string_view priceString;
-        std::string_view quantityString;
-        int elementIndex = 0;
-
-        for (auto elementResult : levelArray)
-        {
-            std::string_view elementString;
-            if (elementResult.get_string().get(elementString) != simdjson::SUCCESS)
-                return ParseResult::UnexpectedFormat;
-
-            if (elementIndex == 0)       priceString    = elementString;
-            else if (elementIndex == 1)  quantityString = elementString;
-            ++elementIndex;
-        }
-
-        if (elementIndex < 2)
-            return ParseResult::UnexpectedFormat;
-
-        PriceLevel& level  = destinationUpdate.askLevels[askLevelCount++];
-        level.priceTicks   = decimalStringToTicks(priceString,    pricePrecisionFactor);
-        level.quantityLots = decimalStringToTicks(quantityString, quantityPrecisionFactor);
-    }
-
-    // -----------------------------------------------------------------------
-    // Populate the output struct (isSynchronized and receiveTimestampTicks
-    // are set by BinanceBookSynchronizer and IoThread respectively).
-    // -----------------------------------------------------------------------
-    destinationUpdate.symbolId            = symbolId;
-    destinationUpdate.eventTimestampMs    = eventTimestampMs;
-    destinationUpdate.firstUpdateId       = firstUpdateId;
-    destinationUpdate.finalUpdateId       = finalUpdateId;
-    destinationUpdate.bidLevelCount       = bidLevelCount;
-    destinationUpdate.askLevelCount       = askLevelCount;
-    destinationUpdate.isSynchronized      = 0u;
+    // isSynchronized and receiveTimestampTicks are set by the synchronizer and
+    // the I/O thread respectively.
+    destinationUpdate.symbolId              = symbolId;
+    destinationUpdate.kind                  = DepthUpdateKind::Delta;
+    destinationUpdate.eventTimestampMs      = eventTimestampMs;
+    destinationUpdate.firstUpdateId         = firstUpdateId;
+    destinationUpdate.finalUpdateId         = finalUpdateId;
+    destinationUpdate.bidLevelCount         = bidLevelCount;
+    destinationUpdate.askLevelCount         = askLevelCount;
+    destinationUpdate.isSynchronized        = 0u;
     destinationUpdate.receiveTimestampTicks = 0u;
 
     if (bidsTruncated || asksTruncated)
         return ParseResult::LevelsTruncated;
 
+    return ParseResult::Success;
+}
+
+// ---------------------------------------------------------------------------
+// BinanceDepthParser::parseSnapshot
+// ---------------------------------------------------------------------------
+
+ParseResult BinanceDepthParser::parseSnapshot(
+    std::span<const uint8_t> restBody,
+    SymbolId                 symbolId,
+    DepthUpdate&             destinationUpdate) noexcept
+{
+    if (restBody.empty() || restBody.size() > kMaxJsonFrameSize)
+        return ParseResult::UnexpectedFormat;
+
+    if (static_cast<std::size_t>(symbolId) >= static_cast<std::size_t>(SymbolId::Count))
+        return ParseResult::UnknownSymbol;
+
+    std::memcpy(paddedJsonBuffer_, restBody.data(), restBody.size());
+    std::memset(paddedJsonBuffer_ + restBody.size(), 0, kSimdjsonPaddingBytes);
+
+    simdjson::ondemand::document doc;
+    if (parser_.iterate(
+            paddedJsonBuffer_,
+            restBody.size(),
+            restBody.size() + kSimdjsonPaddingBytes
+        ).get(doc) != simdjson::SUCCESS)
+        return ParseResult::InvalidJson;
+
+    simdjson::ondemand::object rootObject;
+    if (doc.get_object().get(rootObject) != simdjson::SUCCESS)
+        return ParseResult::InvalidJson;
+
+    const PrecisionTable& scales         = precision();
+    const int64_t         priceFactor    = scales.priceFactor(symbolId);
+    const int64_t         quantityFactor = scales.quantityFactor(symbolId);
+
+    uint64_t lastUpdateId = 0u;
+    if (rootObject["lastUpdateId"].get(lastUpdateId) != simdjson::SUCCESS || lastUpdateId == 0u)
+        return ParseResult::UnexpectedFormat;
+
+    simdjson::ondemand::array bidsArray;
+    if (rootObject["bids"].get(bidsArray) != simdjson::SUCCESS)
+        return ParseResult::UnexpectedFormat;
+
+    uint32_t    bidLevelCount = 0u;
+    bool        bidsTruncated = false;
+    ParseResult sideResult    = parseSide(bidsArray, destinationUpdate.bidLevels,
+                                          bidLevelCount, bidsTruncated,
+                                          priceFactor, quantityFactor);
+    if (sideResult != ParseResult::Success)
+        return sideResult;
+
+    simdjson::ondemand::array asksArray;
+    if (rootObject["asks"].get(asksArray) != simdjson::SUCCESS)
+        return ParseResult::UnexpectedFormat;
+
+    uint32_t askLevelCount = 0u;
+    bool     asksTruncated = false;
+    sideResult = parseSide(asksArray, destinationUpdate.askLevels,
+                           askLevelCount, asksTruncated,
+                           priceFactor, quantityFactor);
+    if (sideResult != ParseResult::Success)
+        return sideResult;
+
+    if (bidsTruncated || asksTruncated)
+        return ParseResult::LevelsTruncated;
+
+    destinationUpdate.symbolId              = symbolId;
+    destinationUpdate.kind                  = DepthUpdateKind::Snapshot;
+    destinationUpdate.eventTimestampMs      = 0;
+    destinationUpdate.firstUpdateId         = lastUpdateId;
+    destinationUpdate.finalUpdateId         = lastUpdateId;
+    destinationUpdate.bidLevelCount         = bidLevelCount;
+    destinationUpdate.askLevelCount         = askLevelCount;
+    destinationUpdate.isSynchronized        = 1u;
+    destinationUpdate.receiveTimestampTicks = 0u;
     return ParseResult::Success;
 }
 

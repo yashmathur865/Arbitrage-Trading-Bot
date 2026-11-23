@@ -1,6 +1,8 @@
 #include "telemetry/inc/TelemetryWriter.hpp"
 #include "broker/inc/ExecutionMetrics.hpp"
 #include "broker/inc/LiveBroker.hpp"
+#include "exchange/inc/ExchangeRulesGuard.hpp"
+#include "exchange/inc/PrecisionTable.hpp"
 #include "platform/inc/ThreadControl.hpp"
 
 #include <chrono>
@@ -90,14 +92,16 @@ void TelemetryWriter::writeSnapshot() noexcept
     const uint64_t opportunitiesB      = engine_.totalOpportunitiesDirectionB();
     const int64_t  maxProfitBps        = engine_.maximumNetProfitBasisPoints();
 
-    // Convert price ticks to doubles for readability.
-    const double btcBid = static_cast<double>(snapshot.btcUsdtBestBidPriceTicks) / 100.0;
-    const double btcAsk = static_cast<double>(snapshot.btcUsdtBestAskPriceTicks) / 100.0;
-    const double ethBid = static_cast<double>(snapshot.ethUsdtBestBidPriceTicks) / 100.0;
-    const double ethAsk = static_cast<double>(snapshot.ethUsdtBestAskPriceTicks) / 100.0;
-    // ETHBTC: priceFactor = 1,000,000
-    const double ethBtcBid = static_cast<double>(snapshot.ethBtcBestBidPriceTicks) / 1'000'000.0;
-    const double ethBtcAsk = static_cast<double>(snapshot.ethBtcBestAskPriceTicks) / 1'000'000.0;
+    // Convert price ticks to doubles for readability (display only).
+    const auto& scales = arbitrage::exchange::precision();
+    const double usdtScale = static_cast<double>(scales.usdt);
+    const double btcBid = static_cast<double>(snapshot.btcUsdtBestBidPriceTicks) / usdtScale;
+    const double btcAsk = static_cast<double>(snapshot.btcUsdtBestAskPriceTicks) / usdtScale;
+    const double ethBid = static_cast<double>(snapshot.ethUsdtBestBidPriceTicks) / usdtScale;
+    const double ethAsk = static_cast<double>(snapshot.ethUsdtBestAskPriceTicks) / usdtScale;
+    const double ethBtcScale = static_cast<double>(scales.ethBtcPrice);
+    const double ethBtcBid = static_cast<double>(snapshot.ethBtcBestBidPriceTicks) / ethBtcScale;
+    const double ethBtcAsk = static_cast<double>(snapshot.ethBtcBestAskPriceTicks) / ethBtcScale;
 
     // Write to temp file, then rename (atomic on Linux).
     std::FILE* file = std::fopen(tempPath_.c_str(), "w");
@@ -166,12 +170,36 @@ void TelemetryWriter::writeSnapshot() noexcept
             static_cast<unsigned long long>(broker_->totalTradesCompleted()),
             static_cast<unsigned long long>(broker_->totalTradesUnwound()),
             static_cast<unsigned long long>(broker_->totalTradesAborted()),
-            static_cast<double>(broker_->realizedPnlUsdtTicks()) / 100.0,
+            static_cast<double>(broker_->realizedPnlUsdtTicks()) / usdtScale,
             broker_->killSwitch().isTriggered() ? "true" : "false",
             execSummary.avgSignalToFillUs,
             static_cast<unsigned long long>(execSummary.minSignalToFillUs),
             static_cast<unsigned long long>(execSummary.maxSignalToFillUs),
             static_cast<long long>(execSummary.avgSlippageBps));
+    }
+
+    // Exchange-rules gate (only when a guard is attached).
+    if (rulesGuard_ != nullptr)
+    {
+        const auto& guard = *rulesGuard_;
+        std::fprintf(file,
+            ",\n"
+            "  \"rules\": {\n"
+            "    \"trading_allowed\": %s,\n"
+            "    \"tripped\": %s,\n"
+            "    \"trip_reason\": \"%s\",\n"
+            "    \"seconds_since_verified\": %lld,\n"
+            "    \"verifications\": %llu,\n"
+            "    \"precision_loss_events\": %llu,\n"
+            "    \"filter_rejections\": %llu\n"
+            "  }",
+            guard.isTradingAllowed() ? "true" : "false",
+            guard.isTripped() ? "true" : "false",
+            arbitrage::exchange::tripReasonToString(guard.tripReason()),
+            static_cast<long long>(guard.secondsSinceVerified()),
+            static_cast<unsigned long long>(guard.verificationCount()),
+            static_cast<unsigned long long>(guard.precisionLossCount()),
+            static_cast<unsigned long long>(guard.filterRejectionCount()));
     }
 
     std::fputs("\n}\n", file);

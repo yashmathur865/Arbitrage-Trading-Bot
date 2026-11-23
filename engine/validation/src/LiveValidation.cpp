@@ -9,7 +9,14 @@
 //
 // Defaults:
 //   config_path      : /tmp/binance_testnet_config.json
-//   duration_seconds : 60
+//   duration_seconds : 60 when omitted; 0 means run until stopped (the watchdog's mode)
+//
+// Exit codes (the supervisor relies on these):
+//   0   clean stop (duration elapsed, SIGINT/SIGTERM, or no credentials)
+//   1   refused to run (mainnet not explicitly allowed)
+//   75  exchange rules changed (or could not be trusted): drained, stopped, restart me
+//   76  exchange rules could not be verified at startup / for too long: retry later
+//   78  exchange rules cannot be represented or traded: do NOT restart blindly
 //
 // Config file format (JSON):
 //   { "apiKey": "YOUR_TESTNET_KEY", "apiSecret": "YOUR_TESTNET_SECRET", "useTestnet": true }
@@ -29,6 +36,10 @@
 #include "broker/inc/LiveBroker.hpp"
 #include "config/inc/EngineJsonConfig.hpp"
 #include "core/inc/Engine.hpp"
+#include "core/inc/GuardedShutdown.hpp"
+#include "exchange/inc/BinanceRulesVenue.hpp"
+#include "exchange/inc/ExchangeRulesGuard.hpp"
+#include "exchange/inc/PrecisionTable.hpp"
 #include "telemetry/inc/TelemetryWriter.hpp"
 
 #include <atomic>
@@ -82,14 +93,17 @@ int main(int argc, char* argv[]) noexcept
     // Parse arguments.
     // -----------------------------------------------------------------------
     const char* configPath    = "/tmp/binance_testnet_config.json";
-    int         durationSecs  = 60;
+    int         durationSecs  = 60;      // 0 = run until stopped
 
     if (argc >= 2)
         configPath = argv[1];
     if (argc >= 3)
+    {
         durationSecs = std::atoi(argv[2]);
-    if (durationSecs <= 0)
-        durationSecs = 60;
+        if (durationSecs < 0)
+            durationSecs = 60;
+    }
+    const bool runIndefinitely = (durationSecs == 0);
 
     // -----------------------------------------------------------------------
     // Load credentials.
@@ -124,6 +138,51 @@ int main(int argc, char* argv[]) noexcept
     }
 
     // -----------------------------------------------------------------------
+    // Verify the exchange's trading rules BEFORE anything depends on them.
+    //
+    // This derives and installs the process-wide precision table; the engine,
+    // broker and config conversions below all read it.  If the rules cannot be
+    // fetched, understood and represented, nothing starts: the exit code tells the
+    // supervisor whether to retry later (76) or wait for a human (78).
+    // -----------------------------------------------------------------------
+    using arbitrage::exchange::ExchangeRulesGuard;
+    using arbitrage::exchange::RulesVenue;
+    using arbitrage::exchange::StartupResult;
+    using arbitrage::exchange::TripReason;
+
+    const bool        tradingOnTestnet = auth.isTestnet();
+    const char* const orderHost        = tradingOnTestnet ? "testnet.binance.vision" : "api.binance.com";
+
+    // Quotes always come from mainnet; when orders go to testnet the rules of BOTH
+    // venues must be covered by the precision table and watched for change.
+    RulesVenue orderVenue = arbitrage::exchange::makeBinanceRulesVenue(orderHost, orderHost);
+    RulesVenue dataVenue;
+    if (tradingOnTestnet)
+        dataVenue = arbitrage::exchange::makeBinanceRulesVenue("api.binance.com", "api.binance.com");
+
+    ExchangeRulesGuard rulesGuard{ std::move(orderVenue), std::move(dataVenue) };
+
+    const StartupResult rulesStartup = rulesGuard.initialize();
+    if (rulesStartup != StartupResult::Ready)
+    {
+        const bool unsupported = (rulesStartup == StartupResult::Unsupported);
+        arbitrage::core::RulesEvent event;
+        event.reason      = unsupported ? TripReason::RulesInvalid : TripReason::RulesUnverifiable;
+        event.detail      = unsupported ? "exchange rules cannot be represented or traded"
+                                        : "exchange rules could not be verified at startup";
+        event.exitCode    = unsupported ? arbitrage::exchange::kExitRulesUnsupported
+                                        : arbitrage::exchange::kExitRulesUnavailable;
+        event.drained     = true;
+        event.timestampMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        static_cast<void>(arbitrage::core::writeRulesEvent(arbitrage::core::kRulesEventPath, event));
+
+        std::printf("[live_validation] REFUSING TO START: %s (exit %d)\n",
+                    event.detail.c_str(), event.exitCode);
+        return event.exitCode;
+    }
+
+    // -----------------------------------------------------------------------
     // Load engine config (defaults if file not present).
     // -----------------------------------------------------------------------
     const arbitrage::config::EngineJsonConfig jsonConfig =
@@ -136,19 +195,21 @@ int main(int argc, char* argv[]) noexcept
     arbitrage::broker::KillSwitch::RiskLimits riskLimits = jsonConfig.toRiskLimits();
     if (!jsonConfig.loaded)
     {
-        // Conservative defaults for testnet validation.
-        riskLimits.maximumEthInventoryLots    =  10'000LL;
-        riskLimits.maximumBtcInventoryLots    =  10'000LL;
-        riskLimits.maximumDrawdownUsdtTicks   = 100 * 100LL;
+        // Conservative defaults for testnet validation, expressed in whole units and
+        // converted at the ACTIVE scales: 1 ETH, 0.1 BTC, $100 drawdown.
+        const auto& scales = arbitrage::exchange::precision();
+        riskLimits.maximumEthInventoryLots    = scales.ethLot;
+        riskLimits.maximumBtcInventoryLots    = scales.btcLot / 10;
+        riskLimits.maximumDrawdownUsdtTicks   = 100 * scales.usdt;
         riskLimits.maximumTradesPerMinute     = 6u;
     }
 
     // -----------------------------------------------------------------------
     // Create the live broker.
     // -----------------------------------------------------------------------
-    const bool useTestnet     = auth.isTestnet();
     const int  restTimeoutMs  = jsonConfig.loaded ? jsonConfig.restTimeoutMs : 5000;
-    arbitrage::broker::LiveBroker broker{ auth, riskLimits, useTestnet, restTimeoutMs };
+    arbitrage::broker::LiveBroker broker{ auth, riskLimits, tradingOnTestnet, restTimeoutMs };
+    broker.setRulesGuard(&rulesGuard);
 
     // -----------------------------------------------------------------------
     // Create and configure the engine.
@@ -157,6 +218,7 @@ int main(int argc, char* argv[]) noexcept
 
     // Wire the live broker into the hot thread.
     engine.setBroker(&broker);
+    engine.setRulesGuard(&rulesGuard);
 
     // -----------------------------------------------------------------------
     // Start the telemetry writer (writes /tmp/arbitrage_telemetry.json every second).
@@ -164,6 +226,7 @@ int main(int argc, char* argv[]) noexcept
     const std::string telemetryPath =
         jsonConfig.loaded ? jsonConfig.telemetryOutputPath : "/tmp/arbitrage_telemetry.json";
     arbitrage::telemetry::TelemetryWriter telemetry{ engine, &broker, telemetryPath };
+    telemetry.setRulesGuard(&rulesGuard);
     telemetry.start();
 
     // -----------------------------------------------------------------------
@@ -185,8 +248,14 @@ int main(int argc, char* argv[]) noexcept
     // -----------------------------------------------------------------------
     std::thread engineThread([&engine]() noexcept { engine.start(); });
 
-    std::printf("[live_validation] Running for %d seconds... (Ctrl+C to stop early)\n",
-                durationSecs);
+    // From here on the rules are re-verified continuously; any change closes the gate.
+    rulesGuard.startMonitor();
+
+    if (runIndefinitely)
+        std::puts("[live_validation] Running until stopped... (Ctrl+C / SIGTERM to stop)");
+    else
+        std::printf("[live_validation] Running for %d seconds... (Ctrl+C to stop early)\n",
+                    durationSecs);
 
     // -----------------------------------------------------------------------
     // Timer / status loop — print a one-line status every second.
@@ -197,6 +266,12 @@ int main(int argc, char* argv[]) noexcept
     while (!gValidationStop.load(std::memory_order_relaxed))
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+        // Closes the gate if the rules have gone unverified for too long, even if the
+        // monitor thread itself is stuck in a network call.
+        rulesGuard.evaluateStaleness();
+        if (rulesGuard.isTripped())
+            break;
 
         const auto now     = std::chrono::steady_clock::now();
         const int  elapsed = static_cast<int>(
@@ -217,13 +292,38 @@ int main(int argc, char* argv[]) noexcept
                 broker.killSwitch().isTriggered() ? "TRIGGERED" : "ok");
         }
 
-        if (elapsed >= durationSecs)
+        if (!runIndefinitely && elapsed >= durationSecs)
             break;
     }
 
     // -----------------------------------------------------------------------
-    // Graceful shutdown.
+    // Guarded shutdown.
+    //
+    // If the rules guard tripped, the gate is already closed: no NEW attempt is
+    // accepted.  Let any attempt that has started finish or unwind first — stopping
+    // mid-trade would strand a position — then stop everything and exit with the
+    // code that makes the supervisor restart us with freshly fetched rules.
     // -----------------------------------------------------------------------
+    const bool guardTripped = rulesGuard.isTripped();
+    bool       drained      = true;
+
+    if (guardTripped)
+    {
+        std::printf("[live_validation] RULES GUARD TRIPPED: %s \u2014 %s\n",
+                    arbitrage::exchange::tripReasonToString(rulesGuard.tripReason()),
+                    rulesGuard.tripDetail().c_str());
+        std::puts("[live_validation] No new trades accepted; draining in-flight attempts...");
+
+        drained = arbitrage::core::waitForQuiescence(
+            [&broker]() { return broker.isQuiescent(); },
+            std::chrono::seconds(30));
+
+        if (!drained)
+            std::puts("[live_validation] WARNING: in-flight attempt did not finish within 30s; stopping anyway.");
+    }
+
+    rulesGuard.stopMonitor();
+
     std::puts("[live_validation] Stopping engine...");
     engine.stop();
     engineThread.join();
@@ -231,6 +331,13 @@ int main(int argc, char* argv[]) noexcept
     telemetry.stop();
     broker.processCompletedAttempts();
     broker.stop();
+
+    if (guardTripped)
+    {
+        // Belt and braces: the engine sends only MARKET orders, so nothing should be
+        // resting, but a changed rule is exactly when assumptions are suspect.
+        broker.killSwitch().executeEmergencyCancelAll();
+    }
 
     // -----------------------------------------------------------------------
     // Final summary.
@@ -247,9 +354,29 @@ int main(int argc, char* argv[]) noexcept
         static_cast<unsigned long long>(broker.totalTradesAborted()));
     std::printf("  Realized PnL       : %+lld USDT ticks (x%+.2f USD)\n",
         static_cast<long long>(broker.realizedPnlUsdtTicks()),
-        static_cast<double>(broker.realizedPnlUsdtTicks()) / 100.0);
+        static_cast<double>(broker.realizedPnlUsdtTicks()) /
+            static_cast<double>(arbitrage::exchange::precision().usdt));
     std::printf("  Kill switch        : %s\n",
         broker.killSwitch().isTriggered() ? "TRIGGERED" : "not triggered");
+
+    if (guardTripped)
+    {
+        arbitrage::core::RulesEvent event;
+        event.reason      = rulesGuard.tripReason();
+        event.detail      = rulesGuard.tripDetail();
+        event.exitCode    = arbitrage::exchange::exitCodeForTrip(event.reason);
+        event.fingerprint = rulesGuard.baselineFingerprint();
+        event.drained     = drained;
+        event.timestampMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+
+        if (!arbitrage::core::writeRulesEvent(arbitrage::core::kRulesEventPath, event))
+            std::fprintf(stderr, "[live_validation] could not write %s\n", arbitrage::core::kRulesEventPath);
+
+        std::printf("  Exchange rules     : TRIPPED (%s) -> exit %d, supervisor should restart\n",
+                    arbitrage::exchange::tripReasonToString(event.reason), event.exitCode);
+        return event.exitCode;
+    }
 
     return 0;
 }

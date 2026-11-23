@@ -47,6 +47,72 @@ RESTART_DELAY_S      = 5       # pause before restarting engine
 MAX_RESTARTS_PER_HOUR = 5
 
 # ---------------------------------------------------------------------------
+# Exchange-rules exit codes (must match engine/exchange/inc/ExchangeRulesGuard.hpp)
+# ---------------------------------------------------------------------------
+EXIT_RULES_CHANGED     = 75   # rules changed: engine drained + stopped; restart NOW to refetch
+EXIT_RULES_UNAVAILABLE = 76   # rules could not be verified: retry later, with backoff
+EXIT_RULES_UNSUPPORTED = 78   # rules cannot be represented/traded: do NOT restart blindly
+
+RULES_EVENT_PATH         = "/tmp/arbitrage_rules_event.json"
+RULES_EVENT_MAX_AGE_S    = 120    # an older event file belongs to an earlier run
+RULES_RESTART_DELAY_S    = 1      # the engine already drained; nothing to wait for
+UNAVAILABLE_BACKOFF_S    = (30, 60, 120, 300)   # retry schedule when rules cannot be verified
+HEALTHY_RUN_RESETS_S     = 120    # a run this long forgives earlier unavailable-streaks
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers (unit-tested without launching a process)
+# ---------------------------------------------------------------------------
+
+def classify_exit(returncode: int) -> str:
+    """Map an engine exit code to the supervisor's action.
+
+    clean              exit 0: operator-requested stop; the watchdog stops too
+    rules_changed      75: restart immediately (counts toward the restart budget)
+    rules_unavailable  76: back off and retry (does NOT count toward the budget)
+    rules_unsupported  78: halt; a human must act
+    crash              anything else: cancel-all and restart
+    """
+    if returncode == 0:
+        return "clean"
+    if returncode == EXIT_RULES_CHANGED:
+        return "rules_changed"
+    if returncode == EXIT_RULES_UNAVAILABLE:
+        return "rules_unavailable"
+    if returncode == EXIT_RULES_UNSUPPORTED:
+        return "rules_unsupported"
+    return "crash"
+
+
+def unavailable_backoff_s(streak: int) -> int:
+    """Delay before retry number `streak` (1-based) after \"rules unavailable\"."""
+    index = max(0, min(streak - 1, len(UNAVAILABLE_BACKOFF_S) - 1))
+    return UNAVAILABLE_BACKOFF_S[index]
+
+
+def read_rules_event(path: str = RULES_EVENT_PATH,
+                     expected_exit_code: Optional[int] = None,
+                     max_age_s: float = RULES_EVENT_MAX_AGE_S,
+                     now: Optional[float] = None) -> Optional[dict]:
+    """Return the engine's rules event, or None if absent, unreadable, stale or
+    not from the run that just exited (exit code mismatch)."""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            event = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(event, dict):
+        return None
+
+    current = time.time() if now is None else now
+    stamp_s = event.get("timestamp_ms", 0) / 1000.0
+    if not isinstance(stamp_s, (int, float)) or current - stamp_s > max_age_s:
+        return None
+    if expected_exit_code is not None and event.get("exit_code") != expected_exit_code:
+        return None
+    return event
+
+# ---------------------------------------------------------------------------
 
 
 class EngineWatchdog:
@@ -75,6 +141,13 @@ class EngineWatchdog:
         self._last_heartbeat_ms  = 0
         self._last_aborted_ts    = 0
 
+        # Set by _process_exit_monitor when the engine exits; read by _engine_loop.
+        self._next_delay_s: float          = RESTART_DELAY_S
+        self._counts_toward_budget: bool   = True
+        self._halt: bool                   = False
+        self._unavailable_streak: int      = 0
+        self._launched_at: float           = 0.0
+
         signal.signal(signal.SIGINT,  self._handle_stop_signal)
         signal.signal(signal.SIGTERM, self._handle_stop_signal)
 
@@ -99,7 +172,10 @@ class EngineWatchdog:
                 break
 
             self._launch_engine()
-            self._restart_times.append(time.monotonic())
+            if self._counts_toward_budget:
+                self._restart_times.append(time.monotonic())
+            self._counts_toward_budget = True
+            self._next_delay_s         = RESTART_DELAY_S
 
             # Start monitors (they run until engine dies or stop_event is set).
             threads = [
@@ -112,18 +188,18 @@ class EngineWatchdog:
             for t in threads:
                 t.join()
 
-            if self._stop_event.is_set():
+            if self._stop_event.is_set() or self._halt:
                 break
 
-            self._log("Engine stopped; restarting in "
-                      f"{RESTART_DELAY_S}s …")
-            self._stop_event.wait(timeout=RESTART_DELAY_S)
+            self._log(f"Engine stopped; restarting in {self._next_delay_s:g}s …")
+            self._stop_event.wait(timeout=self._next_delay_s)
 
     # ------------------------------------------------------------------
     def _launch_engine(self) -> None:
-        args = [self._engine_binary, self._credentials_path]
-        if self._duration_s > 0:
-            args.append(str(self._duration_s))
+        # Always pass an explicit duration: the engine treats 0 as "run until stopped"
+        # and a MISSING argument as its 60-second validation default.
+        args = [self._engine_binary, self._credentials_path, str(max(0, self._duration_s))]
+        self._launched_at = time.monotonic()
 
         self._log(f"Launching: {' '.join(args)}")
         self._process = subprocess.Popen(
@@ -203,15 +279,69 @@ class EngineWatchdog:
         if self._stop_event.is_set():
             return  # clean shutdown — no alert needed
 
-        if returncode == 0:
+        self._handle_engine_exit(returncode)
+
+    # ------------------------------------------------------------------
+    def _handle_engine_exit(self, returncode: int) -> None:
+        """Decide what to do after the engine exits.  Sets the loop's next delay/halt."""
+        action = classify_exit(returncode)
+        ran_for = time.monotonic() - self._launched_at if self._launched_at else 0.0
+        if ran_for >= HEALTHY_RUN_RESETS_S:
+            self._unavailable_streak = 0
+
+        if action == "clean":
             self._log("Engine exited cleanly (code 0) — watchdog will exit too")
             self._stop_event.set()
-        else:
-            self._alerts.critical(
-                f"Engine crashed with exit code {returncode} — "
-                f"firing cancel-all and restarting"
+            return
+
+        if action == "rules_changed":
+            event = read_rules_event(expected_exit_code=returncode) or {}
+            self._alerts.high(
+                "Exchange trading rules CHANGED — engine drained in-flight trades and "
+                f"stopped (reason: {event.get('reason', 'unknown')}; "
+                f"{event.get('detail', 'no detail')}; drained={event.get('drained', '?')}). "
+                "Restarting with freshly fetched rules."
             )
+            # The engine already cancelled; repeat independently with the watchdog's own key.
             self._emergency_cancel_all()
+            self._unavailable_streak = 0
+            self._next_delay_s       = RULES_RESTART_DELAY_S
+            return
+
+        if action == "rules_unavailable":
+            self._unavailable_streak += 1
+            delay = unavailable_backoff_s(self._unavailable_streak)
+            event = read_rules_event(expected_exit_code=returncode) or {}
+            # Alert once per streak, not on every retry.
+            if self._unavailable_streak == 1:
+                self._alerts.high(
+                    "Engine could not verify the exchange's trading rules "
+                    f"({event.get('detail', 'no detail')}) — not trading; "
+                    f"retrying with backoff starting at {delay}s."
+                )
+            self._log(f"Rules unavailable (streak {self._unavailable_streak}); retry in {delay}s")
+            self._counts_toward_budget = False   # an outage must not exhaust the crash budget
+            self._next_delay_s         = delay
+            return
+
+        if action == "rules_unsupported":
+            event = read_rules_event(expected_exit_code=returncode) or {}
+            self._alerts.critical(
+                "Exchange trading rules cannot be represented or traded by this engine "
+                f"({event.get('detail', 'no detail')}). NOT restarting: a person must "
+                "review the exchange change and update the engine."
+            )
+            self._halt = True
+            # Exit the watchdog with success: systemd's Restart=on-failure must not
+            # relaunch a process that cannot run until a human intervenes.
+            self._stop_event.set()
+            return
+
+        self._alerts.critical(
+            f"Engine crashed with exit code {returncode} — "
+            f"firing cancel-all and restarting"
+        )
+        self._emergency_cancel_all()
 
     # ------------------------------------------------------------------
     def _emergency_cancel_all(self) -> None:

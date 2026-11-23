@@ -1,8 +1,9 @@
 #include "strategy/inc/DepthAwareSizer.hpp"
 
-#include "exchange/inc/BinanceTypes.hpp"
+#include "exchange/inc/PrecisionTable.hpp"
 
 #include <algorithm>
+#include <cstdint>
 
 namespace arbitrage::strategy {
 
@@ -11,36 +12,41 @@ using namespace arbitrage::book;
 
 namespace {
 
-// Compute the USDT-tick capacity of the ETHUSDT side at the best level.
-// Units: (quantityLots × priceTicks) / kQuantityFactor → USDT ticks.
-// Since kPriceFactor_EthUsdt == kPriceFactor_BtcUsdt == 100, the factors cancel.
+[[nodiscard]] int64_t clampToInt64(__int128 value) noexcept
+{
+    return value > INT64_MAX ? INT64_MAX : static_cast<int64_t>(value);
+}
+
+// USDT-tick capacity of a USDT-quoted symbol at its best level:
 //
-//   capacity = ethUsdtQuantityLots × ethUsdtPriceTicks / kQuantityFactor_EthUsdt
+//   capacity = quantityLots × priceTicks / quantityFactor
 //
-// Overflow: max 10,000,000 lots × 10,000,000 ticks / 10,000 = 10^10. Fits int64_t.
-[[nodiscard]] int64_t ethUsdtCapacityUsdtTicks(
+// priceTicks are USDT ticks (scale U), so the result is already in USDT ticks.
+// The product is formed in __int128: finer scales can exceed int64_t.
+[[nodiscard]] int64_t usdtPairCapacityUsdtTicks(
     int64_t quantityLots,
-    int64_t priceTicks) noexcept
+    int64_t priceTicks,
+    int64_t quantityFactor) noexcept
 {
     if (quantityLots == 0 || priceTicks == 0)
         return 0;
-    return (quantityLots * priceTicks) / kQuantityFactor_EthUsdt;
+
+    return clampToInt64(
+        static_cast<__int128>(quantityLots) * priceTicks / quantityFactor);
 }
 
-// Compute the USDT-tick capacity of the ETHBTC side by converting BTC → USDT.
+// USDT-tick capacity of the ETHBTC side, converting BTC to USDT:
 //
-//   capacity = (ethBtcQuantityLots / kQuantityFactor_EthBtc)
-//              × (ethBtcPriceTicks / kPriceFactor_EthBtc)
-//              × btcUsdtPriceTicks                          ← USD per BTC, in ticks
+//   capacity = (ethBtcQty / E) × (ethBtcPrice / Q) × (btcUsdtPrice / U) × U
+//            = ethBtcQty × ethBtcPrice × btcUsdtPrice / (E × Q)
 //
-//   = ethBtcQuantityLots × ethBtcPriceTicks × btcUsdtPriceTicks
-//     / (kQuantityFactor_EthBtc × kPriceFactor_EthBtc)
-//
-// Overflow: intermediate product can reach ~10^19 → __int128.
+// with E = ETH lot scale and Q = ETHBTC price scale.
 [[nodiscard]] int64_t ethBtcCapacityUsdtTicks(
     int64_t ethBtcQuantityLots,
     int64_t ethBtcPriceTicks,
-    int64_t btcUsdtPriceTicks) noexcept
+    int64_t btcUsdtPriceTicks,
+    int64_t ethLotScale,
+    int64_t ethBtcPriceScale) noexcept
 {
     if (ethBtcQuantityLots == 0 || ethBtcPriceTicks == 0 || btcUsdtPriceTicks == 0)
         return 0;
@@ -51,24 +57,9 @@ namespace {
         btcUsdtPriceTicks;
 
     const __int128 denominator =
-        static_cast<__int128>(kQuantityFactor_EthBtc) *
-        kPriceFactor_EthBtc;
+        static_cast<__int128>(ethLotScale) * ethBtcPriceScale;
 
-    return static_cast<int64_t>(numerator / denominator);
-}
-
-// Compute the USDT-tick capacity of the BTCUSDT side at the best level.
-//
-//   capacity = btcUsdtQuantityLots × btcUsdtPriceTicks / kQuantityFactor_BtcUsdt
-//
-// Overflow: max 1,000,000 lots × 10,000,000 ticks / 100,000 = 10^8. Fits int64_t.
-[[nodiscard]] int64_t btcUsdtCapacityUsdtTicks(
-    int64_t quantityLots,
-    int64_t priceTicks) noexcept
-{
-    if (quantityLots == 0 || priceTicks == 0)
-        return 0;
-    return (quantityLots * priceTicks) / kQuantityFactor_BtcUsdt;
+    return clampToInt64(numerator / denominator);
 }
 
 }  // namespace
@@ -77,10 +68,17 @@ namespace {
 // computeMaxNotionalUsdtTicks
 // ---------------------------------------------------------------------------
 
+int64_t DepthAwareSizer::maximumNotionalUsdtTicks() noexcept
+{
+    return kMaximumNotionalUsdt * precision().usdt;
+}
+
 int64_t DepthAwareSizer::computeMaxNotionalUsdtTicks(
     const CrossRateSnapshot& snapshot,
     TradeDirection            direction) noexcept
 {
+    const PrecisionTable& scales = precision();
+
     int64_t capacityLeg1 = 0;
     int64_t capacityLeg2 = 0;
     int64_t capacityLeg3 = 0;
@@ -88,20 +86,23 @@ int64_t DepthAwareSizer::computeMaxNotionalUsdtTicks(
     if (direction == TradeDirection::AToB)
     {
         // Leg 1: buy  ETH  with USDT at ETHUSDT ask
-        capacityLeg1 = ethUsdtCapacityUsdtTicks(
+        capacityLeg1 = usdtPairCapacityUsdtTicks(
             snapshot.ethUsdtBestAskQuantityLots,
-            snapshot.ethUsdtBestAskPriceTicks);
+            snapshot.ethUsdtBestAskPriceTicks,
+            scales.ethLot);
 
         // Leg 2: sell ETH  for  BTC  at ETHBTC bid (express BTC capacity as USDT)
         capacityLeg2 = ethBtcCapacityUsdtTicks(
             snapshot.ethBtcBestBidQuantityLots,
             snapshot.ethBtcBestBidPriceTicks,
-            snapshot.btcUsdtBestBidPriceTicks);
+            snapshot.btcUsdtBestBidPriceTicks,
+            scales.ethLot, scales.ethBtcPrice);
 
         // Leg 3: sell BTC  for  USDT at BTCUSDT bid
-        capacityLeg3 = btcUsdtCapacityUsdtTicks(
+        capacityLeg3 = usdtPairCapacityUsdtTicks(
             snapshot.btcUsdtBestBidQuantityLots,
-            snapshot.btcUsdtBestBidPriceTicks);
+            snapshot.btcUsdtBestBidPriceTicks,
+            scales.btcLot);
     }
     else if (direction == TradeDirection::BToA)
     {
@@ -109,17 +110,20 @@ int64_t DepthAwareSizer::computeMaxNotionalUsdtTicks(
         capacityLeg1 = ethBtcCapacityUsdtTicks(
             snapshot.ethBtcBestAskQuantityLots,
             snapshot.ethBtcBestAskPriceTicks,
-            snapshot.btcUsdtBestAskPriceTicks);
+            snapshot.btcUsdtBestAskPriceTicks,
+            scales.ethLot, scales.ethBtcPrice);
 
         // Leg 2: sell ETH  for  USDT at ETHUSDT bid
-        capacityLeg2 = ethUsdtCapacityUsdtTicks(
+        capacityLeg2 = usdtPairCapacityUsdtTicks(
             snapshot.ethUsdtBestBidQuantityLots,
-            snapshot.ethUsdtBestBidPriceTicks);
+            snapshot.ethUsdtBestBidPriceTicks,
+            scales.ethLot);
 
         // Leg 3: buy  BTC  with USDT at BTCUSDT ask (sell USDT for BTC)
-        capacityLeg3 = btcUsdtCapacityUsdtTicks(
+        capacityLeg3 = usdtPairCapacityUsdtTicks(
             snapshot.btcUsdtBestAskQuantityLots,
-            snapshot.btcUsdtBestAskPriceTicks);
+            snapshot.btcUsdtBestAskPriceTicks,
+            scales.btcLot);
     }
     else
     {
@@ -133,7 +137,7 @@ int64_t DepthAwareSizer::computeMaxNotionalUsdtTicks(
     const int64_t bottleneckCapacity =
         std::min({ capacityLeg1, capacityLeg2, capacityLeg3 });
 
-    return std::min(bottleneckCapacity, kMaximumNotionalUsdtTicks);
+    return std::min(bottleneckCapacity, maximumNotionalUsdtTicks());
 }
 
 }  // namespace arbitrage::strategy

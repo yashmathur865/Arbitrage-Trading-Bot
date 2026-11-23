@@ -12,7 +12,8 @@
 #include "broker/inc/BinanceAuthenticator.hpp"
 #include "broker/inc/BinanceOrderRestClient.hpp"
 #include "broker/inc/StartupSafety.hpp"
-#include "exchange/inc/ExchangeInfoLoader.hpp"
+#include "exchange/inc/BinanceRulesVenue.hpp"
+#include "exchange/inc/ExchangeRulesGuard.hpp"
 #include "network/inc/HttpRestClient.hpp"
 
 #include <cstdio>
@@ -116,31 +117,30 @@ TEST_F(TestnetFixture, SignedRequest_ReturnsNot401)
 }
 
 // ---------------------------------------------------------------------------
-// 6.8.3 — Exchange Info
+// 6.8.3 — Exchange rules (public endpoint: no credentials needed)
 // ---------------------------------------------------------------------------
 
-TEST_F(TestnetFixture, ExchangeInfoLoader_LoadsAllThreeSymbols)
+TEST(LiveExchangeRules, TheRealExchangeVerifiesAndYieldsUsableScalesAndLimits)
 {
-    if (!credentialsAvailable())
-        GTEST_SKIP() << "No testnet credentials at " << kTestnetCredentials;
+    // api.binance.com and its public market-data mirror serve the same exchangeInfo.
+    for (const char* host : { "api.binance.com", "data-api.binance.vision" })
+    {
+        ExchangeRulesGuard guard{ makeBinanceRulesVenue(host, host), RulesVenue{}, RulesGuardConfig{ .startupAttempts = 1 } };
+        const StartupResult result = guard.initialize(/*installProcessPrecision=*/false);
+        if (result == StartupResult::Unavailable)
+            continue;   // host not reachable from here; try the next one
 
-    HttpRestClient httpClient;
-    ExchangeInfoLoader loader{ httpClient, false /* mainnet for public endpoint */ };
-
-    const bool loaded = loader.load();
-    EXPECT_TRUE(loaded) << "ExchangeInfoLoader must succeed on mainnet";
-
-    const ExchangeInfo& info = loader.info();
-    EXPECT_TRUE(info.isFullyLoaded());
-
-    // Verify loaded values match compile-time constants.
-    EXPECT_EQ(info.btcUsdt.priceFactor,   arbitrage::exchange::kPriceFactor_BtcUsdt);
-    EXPECT_EQ(info.ethUsdt.priceFactor,   arbitrage::exchange::kPriceFactor_EthUsdt);
-    EXPECT_EQ(info.ethBtc.priceFactor,    arbitrage::exchange::kPriceFactor_EthBtc);
-
-    EXPECT_EQ(info.btcUsdt.quantityFactor, arbitrage::exchange::kQuantityFactor_BtcUsdt);
-    EXPECT_EQ(info.ethUsdt.quantityFactor, arbitrage::exchange::kQuantityFactor_EthUsdt);
-    EXPECT_EQ(info.ethBtc.quantityFactor,  arbitrage::exchange::kQuantityFactor_EthBtc);
+        ASSERT_EQ(result, StartupResult::Ready) << host;
+        EXPECT_TRUE(guard.isTradingAllowed());
+        EXPECT_TRUE(guard.rules().table.isValid());
+        for (const SymbolId symbol : { SymbolId::BtcUsdt, SymbolId::EthUsdt, SymbolId::EthBtc })
+        {
+            EXPECT_TRUE(guard.rules().limitsFor(symbol).valid) << host;
+            EXPECT_GE(guard.rules().limitsFor(symbol).stepLots, 1) << host;
+        }
+        return;
+    }
+    GTEST_SKIP() << "no Binance exchangeInfo endpoint reachable";
 }
 
 // ---------------------------------------------------------------------------

@@ -206,6 +206,8 @@ HttpResponse HttpRestClient::get(std::string_view hostname,
     // 1. Open a fresh TLS connection (one connection per request).
     // -----------------------------------------------------------------------
     TlsConnection tlsConnection;
+    if (timeoutMs_ > 0)
+        tlsConnection.setTimeout(timeoutMs_);
     if (tlsConnection.connect(hostname, "443") != TlsResult::Success)
         return { -1, {} };
 

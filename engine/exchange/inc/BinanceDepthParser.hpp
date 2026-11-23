@@ -34,7 +34,8 @@ enum class ParseResult : uint8_t
     InvalidJson,        // simdjson rejected the document
     UnknownSymbol,      // stream name not in {btcusdt, ethusdt, ethbtc}@depth
     UnexpectedFormat,   // expected field missing or wrong type
-    LevelsTruncated,    // update had more levels than kMaxPriceLevelsPerUpdate
+    LevelsTruncated,    // more levels than kMaxPriceLevelsPerUpdate: must never be applied
+    PrecisionLoss,      // a price/quantity had non-zero digits beyond the active scale
 };
 
 [[nodiscard]] const char* parseResultToString(ParseResult result) noexcept;
@@ -82,6 +83,22 @@ public:
     // -----------------------------------------------------------------------
     [[nodiscard]] ParseResult parseFrame(
         std::span<const uint8_t> sourceBytes,
+        DepthUpdate&             destinationUpdate) noexcept;
+
+    // -----------------------------------------------------------------------
+    // parseSnapshot — cold path, one REST /api/v3/depth response body.
+    //
+    //   {"lastUpdateId":N,"bids":[["p","q"],...],"asks":[["p","q"],...]}
+    //
+    // On Success destinationUpdate is a complete Snapshot element: kind =
+    // Snapshot, isSynchronized = 1, symbolId as given, and both update ids = N.
+    // A snapshot with more levels than the element holds is reported as
+    // LevelsTruncated and must not be used; PrecisionLoss is reported exactly as
+    // for the stream.
+    // -----------------------------------------------------------------------
+    [[nodiscard]] ParseResult parseSnapshot(
+        std::span<const uint8_t> restBody,
+        SymbolId                 symbolId,
         DepthUpdate&             destinationUpdate) noexcept;
 };
 

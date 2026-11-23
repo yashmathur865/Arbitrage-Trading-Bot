@@ -1,4 +1,5 @@
 #include "exchange/inc/ExchangeInfoLoader.hpp"
+#include "exchange/inc/PrecisionTable.hpp"
 #include "network/inc/HttpRestClient.hpp"
 
 #include <cstdio>
@@ -128,20 +129,20 @@ SymbolFilters defaultFilters(SymbolId symbolId) noexcept
     switch (symbolId)
     {
         case SymbolId::BtcUsdt:
-            filters.priceFactor    = kPriceFactor_BtcUsdt;
-            filters.quantityFactor = kQuantityFactor_BtcUsdt;
+            filters.priceFactor    = precision().priceFactor(SymbolId::BtcUsdt);
+            filters.quantityFactor = precision().quantityFactor(SymbolId::BtcUsdt);
             filters.minQuantityLots = 1LL;    // 0.00001 BTC in lots
             filters.minNotionalTicks = 500LL; // $5 minimum notional
             break;
         case SymbolId::EthUsdt:
-            filters.priceFactor    = kPriceFactor_EthUsdt;
-            filters.quantityFactor = kQuantityFactor_EthUsdt;
+            filters.priceFactor    = precision().priceFactor(SymbolId::EthUsdt);
+            filters.quantityFactor = precision().quantityFactor(SymbolId::EthUsdt);
             filters.minQuantityLots = 1LL;
             filters.minNotionalTicks = 500LL;
             break;
         case SymbolId::EthBtc:
-            filters.priceFactor    = kPriceFactor_EthBtc;
-            filters.quantityFactor = kQuantityFactor_EthBtc;
+            filters.priceFactor    = precision().priceFactor(SymbolId::EthBtc);
+            filters.quantityFactor = precision().quantityFactor(SymbolId::EthBtc);
             filters.minQuantityLots = 1LL;
             filters.minNotionalTicks = 0LL;  // ETHBTC notional in BTC; skip check
             break;

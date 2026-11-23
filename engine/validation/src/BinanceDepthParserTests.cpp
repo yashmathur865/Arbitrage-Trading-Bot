@@ -30,8 +30,21 @@ TEST(BinanceTypes, DepthUpdateIsTriviallyCopyable)
 
 TEST(BinanceTypes, DepthUpdateSizeFitsWithinBudget)
 {
-    EXPECT_LE(sizeof(DepthUpdate), 700u)
+    // The element is copied through the ring on every update, so its size is a
+    // budget: header (48 bytes) + two sides of kMaxPriceLevelsPerUpdate levels.
+    EXPECT_EQ(sizeof(DepthUpdate),
+              48u + 2u * arbitrage::exchange::kMaxPriceLevelsPerUpdate *
+                        sizeof(arbitrage::exchange::PriceLevel));
+    EXPECT_LE(sizeof(DepthUpdate), 4352u)
         << "sizeof(DepthUpdate) = " << sizeof(DepthUpdate);
+}
+
+TEST(BinanceTypes, ZeroInitialisedUpdateIsADelta)
+{
+    // Replay and simulation build updates by value-initialisation; they must
+    // keep meaning "delta".
+    DepthUpdate update{};
+    EXPECT_EQ(update.kind, arbitrage::exchange::DepthUpdateKind::Delta);
 }
 
 TEST(BinanceTypes, PriceLevelIsTriviallyCopyable)
@@ -230,6 +243,7 @@ TEST(BinanceDepthParser, ParseResultToStringCoversAllEnumerators)
         ParseResult::UnknownSymbol,
         ParseResult::UnexpectedFormat,
         ParseResult::LevelsTruncated,
+        ParseResult::PrecisionLoss,
     };
     for (const ParseResult result : results)
     {

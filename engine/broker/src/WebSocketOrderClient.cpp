@@ -1,4 +1,5 @@
 #include "broker/inc/WebSocketOrderClient.hpp"
+#include "broker/inc/OrderWireFormat.hpp"
 #include "exchange/inc/BinanceTypes.hpp"
 
 #include <cstdio>
@@ -30,24 +31,6 @@ constexpr std::string_view symbolIdToName(SymbolId symbolId) noexcept
         case SymbolId::EthUsdt: return "ETHUSDT";
         case SymbolId::EthBtc:  return "ETHBTC";
         default:                return "";
-    }
-}
-
-// Write quantity as decimal string with correct precision.
-int quantityToString(SymbolId symbolId, int64_t quantityLots,
-                     char* buf, std::size_t bufSize) noexcept
-{
-    switch (symbolId)
-    {
-        case SymbolId::BtcUsdt:
-            return std::snprintf(buf, bufSize, "%.5f",
-                static_cast<double>(quantityLots) / 100'000.0);
-        case SymbolId::EthUsdt:
-        case SymbolId::EthBtc:
-            return std::snprintf(buf, bufSize, "%.4f",
-                static_cast<double>(quantityLots) / 10'000.0);
-        default:
-            return 0;
     }
 }
 
@@ -88,26 +71,6 @@ OrderStatus parseOrderStatus(const std::string& s) noexcept
     if (s == "REJECTED")          return OrderStatus::Rejected;
     if (s == "EXPIRED")           return OrderStatus::Expired;
     return OrderStatus::LocalError;
-}
-
-// Parse a decimal string to integer lots (same logic as BinanceOrderRestClient).
-int64_t decimalToLots(const std::string& str, int64_t factor) noexcept
-{
-    if (str.empty()) return 0;
-    const char* ptr = str.c_str();
-    int64_t intPart = 0;
-    while (*ptr >= '0' && *ptr <= '9') intPart = intPart * 10 + (*ptr++ - '0');
-    int64_t result = intPart * factor;
-    if (*ptr != '.') return result;
-    ++ptr;
-    int64_t rem = factor;
-    while (*ptr >= '0' && *ptr <= '9' && rem > 1)
-    {
-        rem /= 10;
-        result += (*ptr - '0') * rem;
-        ++ptr;
-    }
-    return result;
 }
 
 // Count '{' characters after a "result":[ pattern — to count cancelled orders.
@@ -251,8 +214,8 @@ OrderResult WebSocketOrderClient::submitMarketOrder(
         return result;
 
     char quantityBuf[32];
-    if (quantityToString(request.symbolId, request.quantityLots,
-                          quantityBuf, sizeof(quantityBuf)) <= 0)
+    if (formatOrderQuantity(request.symbolId, request.quantityLots,
+                            quantityBuf, sizeof(quantityBuf)) <= 0)
         return result;
 
     char clientOrderIdBuf[24];
@@ -307,9 +270,16 @@ OrderResult WebSocketOrderClient::submitMarketOrder(
     if (responseBytes <= 0)
         return result;
 
-    // Check outer HTTP status.
+    // Check outer HTTP status.  An error response carries the exchange's reason
+    // ({"status":400,"error":{"code":-1013,"msg":"Filter failure: LOT_SIZE"}}).
     if (extractHttpStatus(responseBuffer_) != 200)
+    {
+        bool isFilterFailure = false;
+        if (parseExchangeError(responseBuffer_, result.exchangeErrorCode, isFilterFailure) &&
+            isFilterFailure)
+            result.flags |= kResultFilterRejection;
         return result;  // status == LocalError (default)
+    }
 
     // Parse the result object fields (same fields as REST response).
     result.exchangeOrderId        = extractUint64(responseBuffer_, "orderId");
@@ -317,27 +287,10 @@ OrderResult WebSocketOrderClient::submitMarketOrder(
     result.status                 = parseOrderStatus(
                                      extractStr(responseBuffer_, kResponseBufferSize, "status"));
 
-    const std::string execQtyStr  = extractStr(responseBuffer_, kResponseBufferSize, "executedQty");
-    const std::string quoteQtyStr = extractStr(responseBuffer_, kResponseBufferSize, "cummulativeQuoteQty");
-
-    if (!execQtyStr.empty())
-    {
-        const int64_t qtyFactor =
-            (request.symbolId == SymbolId::BtcUsdt) ? kQuantityFactor_BtcUsdt : kQuantityFactor_EthUsdt;
-        result.executedQuantityLots = decimalToLots(execQtyStr, qtyFactor);
-    }
-    if (!quoteQtyStr.empty())
-        result.cumulativeQuoteQuantityTicks = decimalToLots(quoteQtyStr, 100LL);
-
-    // Compute avgFillPriceTicks (same __int128 logic as BinanceOrderRestClient).
-    if (result.executedQuantityLots > 0 && result.cumulativeQuoteQuantityTicks > 0)
-    {
-        const int64_t qtyFactor =
-            (request.symbolId == SymbolId::BtcUsdt) ? kQuantityFactor_BtcUsdt : kQuantityFactor_EthUsdt;
-        result.avgFillPriceTicks = static_cast<int64_t>(
-            (static_cast<__int128>(result.cumulativeQuoteQuantityTicks) * qtyFactor) /
-            result.executedQuantityLots);
-    }
+    applyFilledAmounts(request.symbolId, request.side,
+                       extractStr(responseBuffer_, kResponseBufferSize, "executedQty"),
+                       extractStr(responseBuffer_, kResponseBufferSize, "cummulativeQuoteQty"),
+                       result);
 
     return result;
 }

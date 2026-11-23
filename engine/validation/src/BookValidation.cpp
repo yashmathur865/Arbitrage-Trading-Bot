@@ -248,22 +248,22 @@ int main()
                        lastSnapshot.btcUsdtBestAskPriceTicks,
                        lastSnapshot.btcUsdtBestBidQuantityLots,
                        lastSnapshot.btcUsdtBestAskQuantityLots,
-                       kPriceFactor_BtcUsdt,
-                       kQuantityFactor_BtcUsdt);
+                       precision().priceFactor(SymbolId::BtcUsdt),
+                       precision().quantityFactor(SymbolId::BtcUsdt));
         printTopOfBook("ETHUSDT",
                        lastSnapshot.ethUsdtBestBidPriceTicks,
                        lastSnapshot.ethUsdtBestAskPriceTicks,
                        lastSnapshot.ethUsdtBestBidQuantityLots,
                        lastSnapshot.ethUsdtBestAskQuantityLots,
-                       kPriceFactor_EthUsdt,
-                       kQuantityFactor_EthUsdt);
+                       precision().priceFactor(SymbolId::EthUsdt),
+                       precision().quantityFactor(SymbolId::EthUsdt));
         printTopOfBook("ETHBTC",
                        lastSnapshot.ethBtcBestBidPriceTicks,
                        lastSnapshot.ethBtcBestAskPriceTicks,
                        lastSnapshot.ethBtcBestBidQuantityLots,
                        lastSnapshot.ethBtcBestAskQuantityLots,
-                       kPriceFactor_EthBtc,
-                       kQuantityFactor_EthBtc);
+                       precision().priceFactor(SymbolId::EthBtc),
+                       precision().quantityFactor(SymbolId::EthBtc));
     }
     else
     {

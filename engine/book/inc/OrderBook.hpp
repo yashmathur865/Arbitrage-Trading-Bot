@@ -20,8 +20,8 @@ namespace arbitrage::book {
 // ---------------------------------------------------------------------------
 // kMaxBookDepth: maximum number of price levels tracked per side per symbol.
 //
-// Matches kMaxPriceLevelsPerUpdate so a single DepthUpdate can never carry
-// more changed levels than the book tracks depth.
+// Independent of kMaxPriceLevelsPerUpdate: a single update may carry more
+// changed levels than the book tracks; applyDelta keeps the best kMaxBookDepth.
 // ---------------------------------------------------------------------------
 inline constexpr std::size_t kMaxBookDepth = 20u;
 
@@ -38,10 +38,18 @@ public:
     // (e.g. ThreeSymbolBook's books_ array).  Call reset(symbolId) after.
     OrderBook() noexcept = default;
 
-    // Applies all bid and ask deltas from one DepthUpdate.
-    // If update.isSynchronized == 0 the call returns immediately — the book
-    // never sees unsynchronised data.
+    // Applies one DepthUpdate by its kind:
+    //   Delta       applies the level changes (ignored while invalidated).
+    //   Snapshot    replaces the whole book and clears the invalidated flag.
+    //   Invalidate  empties the book and ignores deltas until the next Snapshot.
+    // A Delta / Snapshot with isSynchronized == 0 is ignored — the book never
+    // sees unsynchronised data.
     void applyDepthUpdate(const arbitrage::exchange::DepthUpdate& update) noexcept;
+
+    // True after an Invalidate until the next Snapshot (or reset): the book has
+    // lost its base and must not be traded on.  A freshly constructed book is
+    // not invalidated (replay / simulation build books from deltas alone).
+    [[nodiscard]] bool isInvalidated() const noexcept { return invalidated_; }
 
     // Resets the book for a new connection: sets symbolId and zeroes counts.
     void reset(arbitrage::exchange::SymbolId symbolId) noexcept;
@@ -101,6 +109,7 @@ private:
 
     uint32_t bidCount_{ 0u };
     uint32_t askCount_{ 0u };
+    bool     invalidated_{ false };
 
     // alignas(64): cache-line-align both arrays so index-0 (best bid / best ask)
     // always lands on a fresh cache line.  Each side is 20 × 16 = 320 bytes.

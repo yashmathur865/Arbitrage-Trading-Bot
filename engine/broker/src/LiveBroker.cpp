@@ -1,7 +1,5 @@
 #include "broker/inc/LiveBroker.hpp"
 #include "broker/inc/StartupSafety.hpp"
-#include "exchange/inc/ExchangeInfoLoader.hpp"
-#include "network/inc/HttpRestClient.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -69,7 +67,9 @@ bool LiveBroker::attemptTrade(
     if (!killSwitch_.isTradingAllowed())
         return false;
 
-    // Trades-per-minute rate limiter.
+    // No new attempt unless the exchange's rules are verified and unchanged.
+    if (rulesGuard_ == nullptr || !rulesGuard_->isTradingAllowed())
+        return false;
     if (maximumTradesPerMinute_ > 0u)
     {
         const auto now      = steady_clock::now();
@@ -163,6 +163,17 @@ void LiveBroker::processCompletedAttempts() noexcept
 
 void LiveBroker::start(int orderIoThreadCoreIndex) noexcept
 {
+    // Fail closed, before anything else: without a verified rules guard no order can
+    // be validated, so the order thread is never started and nothing is ever sent.
+    if (rulesGuard_ == nullptr || !rulesGuard_->isTradingAllowed())
+    {
+        std::fprintf(stderr,
+                     "[LiveBroker] No verified exchange-rules guard \u2014 refusing to start "
+                     "order execution (kill switch triggered).\n");
+        killSwitch_.triggerKillSwitch();
+        return;
+    }
+
     // Open the aborted-alert file (create / truncate on startup).
     abortedAlertFd_ = ::open("/tmp/arbitrage_aborted_alert.bin",
                               O_WRONLY | O_CREAT, 0644);
@@ -181,18 +192,24 @@ void LiveBroker::start(int orderIoThreadCoreIndex) noexcept
         return;
     }
 
-    // Fetch exchange filters (tick/step sizes) and pass to OrderIoThread.
-    // Exchange info is a public endpoint; use mainnet regardless of trading mode
-    // since testnet and mainnet have identical LOT_SIZE / PRICE_FILTER values.
-    arbitrage::network::HttpRestClient httpClient;
-    arbitrage::exchange::ExchangeInfoLoader loader{ httpClient, false /* mainnet */ };
-    if (loader.load())
-        orderIoThread_.setExchangeInfo(loader.info());
-    else
-        std::fprintf(stderr, "[LiveBroker] ExchangeInfo load failed — "
-                              "using compile-time defaults.\n");
-
+    // The guard was verified at the top of this function; the rules are re-checked on
+    // every attempt boundary by OrderIoThread, so the thread can start now.
     orderIoThread_.start(orderIoThreadCoreIndex);
+}
+
+// ---------------------------------------------------------------------------
+// Rules guard / quiescence
+// ---------------------------------------------------------------------------
+
+void LiveBroker::setRulesGuard(arbitrage::exchange::ExchangeRulesGuard* guard) noexcept
+{
+    rulesGuard_ = guard;
+    orderIoThread_.setRulesGuard(guard);
+}
+
+bool LiveBroker::isQuiescent() const noexcept
+{
+    return orderIoThread_.isQuiescent();
 }
 
 // ---------------------------------------------------------------------------

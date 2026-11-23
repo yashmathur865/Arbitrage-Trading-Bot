@@ -287,8 +287,8 @@ TEST(DepthAwareSizer, MaxNotionalIsCappedAtDevelopmentLimit)
     const int64_t sizeB = DepthAwareSizer::computeMaxNotionalUsdtTicks(
         snapshot, TradeDirection::BToA);
 
-    EXPECT_LE(sizeA, DepthAwareSizer::kMaximumNotionalUsdtTicks);
-    EXPECT_LE(sizeB, DepthAwareSizer::kMaximumNotionalUsdtTicks);
+    EXPECT_LE(sizeA, DepthAwareSizer::maximumNotionalUsdtTicks());
+    EXPECT_LE(sizeB, DepthAwareSizer::maximumNotionalUsdtTicks());
     EXPECT_GT(sizeA, 0);
     EXPECT_GT(sizeB, 0);
 }
@@ -349,7 +349,7 @@ TEST(DepthAwareSizer, DirectionAAndBReturnDifferentSizes)
 
     EXPECT_NE(sizeA, sizeB)
         << "sizeA=" << sizeA << " sizeB=" << sizeB;
-    EXPECT_EQ(sizeB, DepthAwareSizer::kMaximumNotionalUsdtTicks)
+    EXPECT_EQ(sizeB, DepthAwareSizer::maximumNotionalUsdtTicks())
         << "Direction B should hit the $100 cap";
     EXPECT_LT(sizeA, sizeB)
         << "Direction A should be constrained by the thin ETHUSDT ask";

@@ -1,4 +1,6 @@
 #include "broker/inc/BalanceChecker.hpp"
+#include "exchange/inc/DecimalString.hpp"
+#include "exchange/inc/PrecisionTable.hpp"
 #include "network/inc/TlsConnection.hpp"
 
 #include <cstdio>
@@ -65,24 +67,14 @@ std::string authenticatedGet(std::string_view host,
            response.substr(bodyStart + 4u);
 }
 
-// Parse a decimal string to integer lots.
+// Parse a free-balance string to integer units at `factor`, rounded DOWN so
+// the engine never believes it holds more than it does.  Unparseable -> 0.
 int64_t parseDecimalLots(const char* str, int64_t factor) noexcept
 {
-    if (str == nullptr || *str == '\0') return 0;
-    const char* ptr = str;
-    int64_t intPart = 0;
-    while (*ptr >= '0' && *ptr <= '9') intPart = intPart * 10 + (*ptr++ - '0');
-    int64_t result = intPart * factor;
-    if (*ptr != '.') return result;
-    ++ptr;
-    int64_t rem = factor;
-    while (*ptr >= '0' && *ptr <= '9' && rem > 1)
-    {
-        rem /= 10;
-        result += (*ptr - '0') * rem;
-        ++ptr;
-    }
-    return result;
+    if (str == nullptr)
+        return 0;
+    const ScaledDecimal parsed = parseScaledDecimal(str, factor, Rounding::Down);
+    return parsed.ok() ? parsed.value : 0;
 }
 
 // Extract the "free" balance for a given asset from /api/v3/account response.
@@ -145,9 +137,10 @@ bool BalanceChecker::refresh() noexcept
     const std::string ethStr  = extractFreeBalance(body, "ETH");
     const std::string btcStr  = extractFreeBalance(body, "BTC");
 
-    balance_.usdtFreeQuantityTicks = parseDecimalLots(usdtStr.c_str(), kPriceFactor_BtcUsdt);
-    balance_.ethFreeQuantityLots   = parseDecimalLots(ethStr.c_str(),  kQuantityFactor_EthUsdt);
-    balance_.btcFreeQuantityLots   = parseDecimalLots(btcStr.c_str(),  kQuantityFactor_BtcUsdt);
+    const PrecisionTable& scales = precision();
+    balance_.usdtFreeQuantityTicks = parseDecimalLots(usdtStr.c_str(), scales.usdt);
+    balance_.ethFreeQuantityLots   = parseDecimalLots(ethStr.c_str(),  scales.ethLot);
+    balance_.btcFreeQuantityLots   = parseDecimalLots(btcStr.c_str(),  scales.btcLot);
     balance_.loaded                = true;
 
     std::printf("[BalanceChecker] USDT=%lld ticks  ETH=%lld lots  BTC=%lld lots\n",
@@ -186,8 +179,9 @@ bool BalanceChecker::canAttemptTrade(
         if (snapshot.btcUsdtBestAskPriceTicks <= 0)
             return true;  // can't compute → allow
 
-        const int64_t btcRequiredLots =
-            requiredTicks * kQuantityFactor_BtcUsdt / snapshot.btcUsdtBestAskPriceTicks;
+        const int64_t btcRequiredLots = static_cast<int64_t>(
+            static_cast<__int128>(requiredTicks) * precision().btcLot /
+            snapshot.btcUsdtBestAskPriceTicks);
         return balance_.btcFreeQuantityLots >= btcRequiredLots;
     }
 }

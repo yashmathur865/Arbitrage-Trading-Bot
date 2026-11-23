@@ -24,9 +24,9 @@ namespace arbitrage::broker {
 // ---------------------------------------------------------------------------
 struct AccountBalance
 {
-    int64_t usdtFreeQuantityTicks{ 0 };  // USDT × kPriceFactor_BtcUsdt (100)
-    int64_t ethFreeQuantityLots{ 0 };    // ETH lots (× kQuantityFactor_EthUsdt)
-    int64_t btcFreeQuantityLots{ 0 };    // BTC lots (× kQuantityFactor_BtcUsdt)
+    int64_t usdtFreeQuantityTicks{ 0 };  // USDT, precision().usdt scale
+    int64_t ethFreeQuantityLots{ 0 };    // ETH lots, precision().ethLot scale
+    int64_t btcFreeQuantityLots{ 0 };    // BTC lots, precision().btcLot scale
     bool    loaded{ false };
 };
 

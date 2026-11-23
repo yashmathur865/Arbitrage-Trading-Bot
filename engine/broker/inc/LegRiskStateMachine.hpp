@@ -122,6 +122,9 @@ private:
     // Points to whichever request should be submitted next.
     const OrderRequest* currentRequest_{ nullptr };
 
+    // Converts an exact 1e-8 BTC amount to USDT ticks at the BTC/USDT bid captured at attempt().
+    [[nodiscard]] int64_t btcAmountToUsdtTicks(int64_t btcAmount) const noexcept;
+
     // Request builders — called in order as prior legs fill.
     void buildLeg1Request(
         const arbitrage::strategy::TriangularOpportunity& opportunity,

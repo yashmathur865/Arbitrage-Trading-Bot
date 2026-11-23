@@ -29,7 +29,7 @@
 #include "broker/inc/RateLimiter.hpp"
 #include "broker/inc/UserDataStreamClient.hpp"
 #include "broker/inc/WebSocketOrderClient.hpp"
-#include "exchange/inc/ExchangeInfoLoader.hpp"
+#include "exchange/inc/ExchangeRulesGuard.hpp"
 #include "harness/inc/SpscRing.hpp"
 #include "strategy/inc/TriangularOpportunity.hpp"
 
@@ -86,9 +86,14 @@ public:
                   bool                         useTestnet,
                   int                          restTimeoutMs = 0);
 
-    // Provide exchange filter data for lot-size validation (6.6).
-    // Call before start().  Safe to skip (uses compile-time defaults).
-    void setExchangeInfo(const arbitrage::exchange::ExchangeInfo& info) noexcept;
+    // Attach the exchange-rules guard.  Call before start().  Without a guard the
+    // thread refuses every attempt: orders are never sent against unverified rules.
+    void setRulesGuard(arbitrage::exchange::ExchangeRulesGuard* guard) noexcept;
+
+    // True when no attempt is queued or executing.  Used to drain in-flight work
+    // before a guarded shutdown; poll it a few times, since the check races the
+    // instant between a signal being popped and its attempt being counted.
+    [[nodiscard]] bool isQuiescent() const noexcept;
 
     // Called by the hot thread to queue a new trade signal.
     // Returns false if the ring is full or the kill switch is triggered.
@@ -122,7 +127,11 @@ private:
     UserDataStreamClient   userDataStream_;    // push fill monitoring
     RateLimiter            rateLimiter_;
     LegRiskStateMachine    stateMachine_;
-    arbitrage::exchange::ExchangeInfo exchangeInfo_{};
+    arbitrage::exchange::ExchangeRulesGuard* rulesGuard_{ nullptr };
+
+    // Attempts popped from the signal ring / completed; equal when idle.
+    std::atomic<uint64_t> attemptsStarted_{ 0u };
+    std::atomic<uint64_t> attemptsFinished_{ 0u };
 
     SignalRing signalRing_{};
     ResultRing resultRing_{};

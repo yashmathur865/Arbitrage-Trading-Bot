@@ -1,5 +1,7 @@
 #include "config/inc/EngineJsonConfig.hpp"
 
+#include "exchange/inc/PrecisionTable.hpp"
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -154,12 +156,22 @@ arbitrage::core::EngineConfig EngineJsonConfig::toEngineConfig() const noexcept
 
 arbitrage::broker::KillSwitch::RiskLimits EngineJsonConfig::toRiskLimits() const noexcept
 {
+    using arbitrage::exchange::kLegacyPrecision;
+    using arbitrage::exchange::precision;
+
     arbitrage::broker::KillSwitch::RiskLimits limits;
-    limits.maximumEthInventoryLots  = maximumEthInventoryLots;
-    limits.maximumBtcInventoryLots  = maximumBtcInventoryLots;
-    // Convert USDT → USDT ticks (× 100).
+
+    // The configured lot counts are expressed at the legacy scales (10000 = 1 ETH,
+    // 100000 = 1 BTC); convert them to the active scales so a finer exchange step
+    // never silently tightens or loosens an operator's limit.
+    limits.maximumEthInventoryLots = static_cast<int64_t>(
+        static_cast<__int128>(maximumEthInventoryLots) * precision().ethLot / kLegacyPrecision.ethLot);
+    limits.maximumBtcInventoryLots = static_cast<int64_t>(
+        static_cast<__int128>(maximumBtcInventoryLots) * precision().btcLot / kLegacyPrecision.btcLot);
+
+    // USDT -> USDT ticks at the active scale.
     limits.maximumDrawdownUsdtTicks =
-        static_cast<int64_t>(maximumDrawdownUsdt * 100.0);
+        static_cast<int64_t>(maximumDrawdownUsdt * static_cast<double>(precision().usdt));
     limits.maximumTradesPerMinute   = maximumTradesPerMinute;
     return limits;
 }

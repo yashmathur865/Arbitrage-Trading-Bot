@@ -30,14 +30,18 @@ CrossRateSnapshot captureFromBook(const ThreeSymbolBook& tripleBook) noexcept
     snapshot.ethBtcBestBidQuantityLots  = ethBtcBook.bestBidQuantityLots();
     snapshot.ethBtcBestAskQuantityLots  = ethBtcBook.bestAskQuantityLots();
 
-    // Synchronized when every best bid and ask price is non-zero.
+    // Synchronized when every best bid and ask price is non-zero AND no book has
+    // been invalidated by the I/O thread (gap, reconnect, dropped update): an
+    // invalidated book is empty, but the explicit check keeps the intent visible
+    // and survives a future change to how invalidation clears the levels.
     // bestBidPriceTicks() / bestAskPriceTicks() return 0 when the book has no
     // levels, so checking the already-stored snapshot fields reuses values
     // already in registers and avoids 6 redundant bidCount_/askCount_ reads.
     snapshot.allSymbolsSynchronized =
         (snapshot.btcUsdtBestBidPriceTicks > 0) && (snapshot.btcUsdtBestAskPriceTicks > 0) &&
         (snapshot.ethUsdtBestBidPriceTicks > 0) && (snapshot.ethUsdtBestAskPriceTicks > 0) &&
-        (snapshot.ethBtcBestBidPriceTicks  > 0) && (snapshot.ethBtcBestAskPriceTicks  > 0);
+        (snapshot.ethBtcBestBidPriceTicks  > 0) && (snapshot.ethBtcBestAskPriceTicks  > 0) &&
+        !btcUsdtBook.isInvalidated() && !ethUsdtBook.isInvalidated() && !ethBtcBook.isInvalidated();
 
     return snapshot;
 }

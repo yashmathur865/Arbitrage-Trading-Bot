@@ -46,12 +46,13 @@ struct EngineJsonConfig
     int hotThreadCoreIndex{ 4 };
     int orderIoThreadCoreIndex{ 6 };
 
-    // Strategy  (note: maximumNotionalUsdt changes require also editing
-    // DepthAwareSizer::kMaximumNotionalUsdtTicks at compile time)
+    // Strategy  (note: maximumNotionalUsdt is not yet wired; the development
+    // cap lives in DepthAwareSizer::kMaximumNotionalUsdt)
     double maximumNotionalUsdt{ 100.0 };
     int    feePerLegBasisPoints{ 10 };
 
-    // Risk limits
+    // Risk limits.  Inventory limits are lots at the LEGACY scales
+    // (10000 = 1 ETH, 100000 = 1 BTC); toRiskLimits() converts them to the active scales.
     int64_t  maximumEthInventoryLots{ 10'000LL };
     int64_t  maximumBtcInventoryLots{ 10'000LL };
     double   maximumDrawdownUsdt{ 100.0 };

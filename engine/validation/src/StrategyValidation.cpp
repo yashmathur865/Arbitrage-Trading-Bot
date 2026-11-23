@@ -217,7 +217,7 @@ int main()
         {
             const double maxSizeUsd =
                 static_cast<double>(bestOpportunity.maximumNotionalUsdtTicks) /
-                static_cast<double>(kPriceFactor_BtcUsdt);
+                static_cast<double>(precision().usdt);
 
             std::printf("\n  Best opportunity:\n");
             std::printf("    Direction:   %s\n",

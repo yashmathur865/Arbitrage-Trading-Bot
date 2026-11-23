@@ -1,9 +1,11 @@
 #include "core/inc/IoThread.hpp"
 #include "platform/inc/ThreadControl.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <span>
 
 namespace arbitrage::core {
 
@@ -30,6 +32,17 @@ static constexpr std::string_view kSubscribeMessage =
 // Exponential backoff: 100 ms → 200 → 400 → … → capped at 10 000 ms.
 static constexpr uint64_t kInitialReconnectDelayMs =   100u;
 static constexpr uint64_t kMaxReconnectDelayMs     = 10'000u;
+
+static const char* symbolName(SymbolId symbol) noexcept
+{
+    switch (symbol)
+    {
+    case SymbolId::BtcUsdt: return "BTCUSDT";
+    case SymbolId::EthUsdt: return "ETHUSDT";
+    case SymbolId::EthBtc:  return "ETHBTC";
+    default:                return "";
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Construction / destruction
@@ -86,19 +99,31 @@ void IoThread::ioThreadLoop() noexcept
 {
     uint64_t reconnectDelayMs = kInitialReconnectDelayMs;
 
+    // Nothing is backed by the stream yet: make that explicit to the hot thread.
+    invalidateAllBooks();
+
+    // One element reused for every frame: the parser writes every field the
+    // consumers read, so there is no need to zero 4 KB per frame.
+    DepthUpdate depthUpdate{};
+
     while (!stopRequested_.load(std::memory_order_relaxed))
     {
         // Construct fresh network objects for each connection attempt.
         TlsConnection   tlsConnection;
         WebSocketClient wsClient;
 
-        if (!connectAndSync(tlsConnection, wsClient))
-            break;  // stopRequested
+        const ConnectResult connectResult = connectAndSync(tlsConnection, wsClient);
+        if (connectResult == ConnectResult::Stopped)
+            break;
 
         // -----------------------------------------------------------------------
-        // Main receive loop
+        // Main receive loop (skipped when the connection could not be seeded)
         // -----------------------------------------------------------------------
-        while (!stopRequested_.load(std::memory_order_relaxed))
+        if (connectResult == ConnectResult::Ready)
+            reconnectDelayMs = kInitialReconnectDelayMs;
+
+        while (connectResult == ConnectResult::Ready &&
+               !stopRequested_.load(std::memory_order_relaxed))
         {
             const int bytesRead = wsClient.readNextTextFrame(
                 rawFrameBuffer_, kRawFrameBufferSize);
@@ -132,44 +157,69 @@ void IoThread::ioThreadLoop() noexcept
             const CpuTimestamp receiveTimestamp = readCurrentTimestamp();
 
             // 3. Parse JSON → DepthUpdate.
-            DepthUpdate depthUpdate{};
             const CpuTimestamp parseStart = readCurrentTimestamp();
-            const ParseResult  parseResult = parser_.parseFrame(frameBytes, depthUpdate);
+            const ParseResult  parseResult = ingest_.parse(frameBytes, depthUpdate);
             jsonParseHistogram_.recordSample(
                 convertToNanoseconds(parseStart, readCurrentTimestamp()));
 
-            if (parseResult == ParseResult::InvalidJson ||
-                parseResult == ParseResult::UnknownSymbol ||
-                parseResult == ParseResult::UnexpectedFormat)
+            // 4. Integrity decision: forward, ignore, re-seed or rebuild.
+            const DepthIngest::Outcome outcome =
+                ingest_.admit(parseResult, receiveTimestamp.ticks, depthUpdate);
+
+            bool rebuildConnection = false;
+            switch (outcome.action)
+            {
+            case DepthIngest::Action::Ignore:
                 continue;
 
-            depthUpdate.receiveTimestampTicks = receiveTimestamp.ticks;
+            case DepthIngest::Action::ReconnectTruncated:
+                // More changed levels than one element holds.  Applying part of
+                // an update corrupts the book, so none of it is applied: the
+                // connection is rebuilt and every book re-seeded from a snapshot.
+                ++totalTruncatedFrames_;
+                logger_.logWarning("IoThread: depth frame exceeds level capacity — resynchronising");
+                rebuildConnection = true;
+                break;
 
-            // 4. Sync state machine.
-            BinanceBookSynchronizer& synchronizer =
-                synchronizerForSymbol(depthUpdate.symbolId);
+            case DepthIngest::Action::PrecisionLoss:
+                // The exchange is quoting finer than the precision this process
+                // was started with: every fixed-point value is now suspect.
+                ++totalPrecisionLossFrames_;
+                logger_.logError("IoThread: depth price/quantity finer than precision scale");
+                if (rulesGuard_ != nullptr)
+                    rulesGuard_->reportPrecisionLoss("depth stream");
+                rebuildConnection = true;
+                break;
 
-            const bool shouldForward = synchronizer.onUpdate(depthUpdate);
-
-            if (synchronizer.syncState() == SyncState::GapDetected)
-            {
+            case DepthIngest::Action::ReconnectGap:
                 ++totalGapsDetected_;
                 logger_.logWarning("IoThread: sequence gap — reconnecting");
-                synchronizer.onDisconnected();
+                rebuildConnection = true;
+                break;
+
+            case DepthIngest::Action::ReseedSymbol:
+                // The first live frame did not splice onto the snapshot, so this
+                // symbol would otherwise stall silently on a stale book.  Seed it
+                // again from a fresh snapshot; the other symbols keep streaming.
+                ++totalSnapshotRefetches_;
+                logger_.logWarning("IoThread: snapshot did not splice — re-seeding symbol");
+                rebuildConnection =
+                    !fetchAndApplySnapshot(outcome.symbol) || ringOverflowed_;
+                if (!rebuildConnection)
+                    continue;
+                break;
+
+            case DepthIngest::Action::Forward:
+                break;
+            }
+
+            if (rebuildConnection)
                 break;  // outer loop will reconnect
-            }
 
-            if (!shouldForward)
-                continue;
-
-            // 5. Push to hot-thread ring.
-            // If the hot thread has fallen behind and the ring is full, count the drop
-            // and log a warning rather than silently discarding the update.
-            if (!hotRing_.tryPush(depthUpdate)) [[unlikely]]
-            {
-                ++totalDroppedFrames_;
-                logger_.logWarning("IoThread: hot ring full — DepthUpdate dropped");
-            }
+            // 5. Push to hot-thread ring.  A failed push has already been counted
+            //    and flagged; the books are re-seeded on the next connection.
+            if (!pushToHotRing(depthUpdate)) [[unlikely]]
+                break;
 
             // 6. Record end-to-end latency (receive → ring push).
             receiveToRingHistogram_.recordSample(
@@ -180,16 +230,17 @@ void IoThread::ioThreadLoop() noexcept
         wsClient.close();
         tlsConnection.close();
 
-        // Disconnect all synchronizers before the next connect attempt.
-        btcUsdtSynchronizer_.onDisconnected();
-        ethUsdtSynchronizer_.onDisconnected();
-        ethBtcSynchronizer_.onDisconnected();
+        // Disconnect all synchronizers before the next connect attempt, and take
+        // the books out of service: until they are seeded again they would be
+        // frozen at the last update, which looks healthy and is not.
+        ingest_.onDisconnected();
+        ringOverflowed_ = false;
+        invalidateAllBooks();
 
         if (!stopRequested_.load(std::memory_order_relaxed))
         {
             ++totalReconnects_;
-            std::this_thread::sleep_for(
-                std::chrono::milliseconds(reconnectDelayMs));
+            interruptibleSleepMs(reconnectDelayMs);
             reconnectDelayMs = std::min(reconnectDelayMs * 2u, kMaxReconnectDelayMs);
         }
     }
@@ -207,15 +258,20 @@ void IoThread::ioThreadLoop() noexcept
 // connectAndSync
 // ---------------------------------------------------------------------------
 
-bool IoThread::connectAndSync(TlsConnection&   tlsConnection,
-                               WebSocketClient& wsClient) noexcept
+IoThread::ConnectResult IoThread::connectAndSync(TlsConnection&   tlsConnection,
+                                                 WebSocketClient& wsClient) noexcept
 {
+    const auto failedOrStopped = [this]() noexcept {
+        return stopRequested_.load(std::memory_order_relaxed)
+            ? ConnectResult::Stopped : ConnectResult::Failed;
+    };
+
     // 1. TLS connect.
     if (tlsConnection.connect(kStreamHost, kStreamPort) != TlsResult::Success)
     {
         if (!stopRequested_.load(std::memory_order_relaxed))
             logger_.logWarning("IoThread: TLS connect failed");
-        return !stopRequested_.load(std::memory_order_relaxed);
+        return failedOrStopped();
     }
 
     // 2. WebSocket upgrade + subscribe to combined stream.
@@ -224,53 +280,49 @@ bool IoThread::connectAndSync(TlsConnection&   tlsConnection,
     {
         if (!stopRequested_.load(std::memory_order_relaxed))
             logger_.logWarning("IoThread: WebSocket handshake failed");
-        return !stopRequested_.load(std::memory_order_relaxed);
+        return failedOrStopped();
     }
 
     // 3. Notify synchronizers — they transition to Buffering and clear their buffers.
-    btcUsdtSynchronizer_.onConnected();
-    ethUsdtSynchronizer_.onConnected();
-    ethBtcSynchronizer_.onConnected();
+    ingest_.onConnected();
 
     // 4. Fetch REST snapshots (synchronous, cold-path, ~200 ms × 3 symbols).
     //    During this time incoming WebSocket frames accumulate in the kernel socket
     //    buffer.  The synchronizers are in Buffering state and will process them
     //    via onUpdate() once the main receive loop resumes.
     //
-    //    Since no onUpdate() calls happen here, the synchronizer buffers remain
-    //    empty at onSnapshot() time.  onSnapshot() sets lastFinalUpdateId to
-    //    snapshotLastUpdateId; the first live frame (U == snapshotLastUpdateId+1)
-    //    is accepted immediately.
-    fetchAndApplySnapshot("BTCUSDT", btcUsdtSynchronizer_);
-    if (stopRequested_) return false;
-
-    fetchAndApplySnapshot("ETHUSDT", ethUsdtSynchronizer_);
-    if (stopRequested_) return false;
-
-    fetchAndApplySnapshot("ETHBTC", ethBtcSynchronizer_);
-    if (stopRequested_) return false;
+    //    Each snapshot is pushed to the hot ring as a Snapshot element, so the
+    //    book is seeded with the real resting liquidity rather than built from
+    //    deltas alone.
+    if (!fetchAndApplySnapshot(SymbolId::BtcUsdt) ||
+        !fetchAndApplySnapshot(SymbolId::EthUsdt) ||
+        !fetchAndApplySnapshot(SymbolId::EthBtc)  ||
+        ringOverflowed_)
+        return failedOrStopped();
 
     logger_.logInfo("IoThread: connected and synchronised");
-    return true;
+    return ConnectResult::Ready;
 }
 
 // ---------------------------------------------------------------------------
 // fetchAndApplySnapshot
 // ---------------------------------------------------------------------------
 
-void IoThread::fetchAndApplySnapshot(
-    const char*                       symbolName,
-    BinanceBookSynchronizer&          synchronizer) noexcept
+bool IoThread::fetchAndApplySnapshot(SymbolId symbol) noexcept
 {
     static constexpr int kMaxSnapshotRetries = 3;
 
+    DepthUpdate snapshotUpdate{};
+
     for (int retryIndex = 0; retryIndex < kMaxSnapshotRetries; ++retryIndex)
     {
-        if (stopRequested_) return;
+        if (stopRequested_) return false;
 
+        // limit=100 costs the same REST weight as limit=20 and gives the book
+        // its full tracked depth from the first moment.
         char pathBuffer[64];
         std::snprintf(pathBuffer, sizeof(pathBuffer),
-                      "/api/v3/depth?symbol=%s&limit=20", symbolName);
+                      "/api/v3/depth?symbol=%s&limit=100", symbolName(symbol));
 
         HttpRestClient restClient;
         const HttpResponse response = restClient.get(kRestHost, pathBuffer);
@@ -278,78 +330,102 @@ void IoThread::fetchAndApplySnapshot(
         if (response.statusCode != 200)
         {
             logger_.logWarning("IoThread: REST snapshot HTTP error — retrying");
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            interruptibleSleepMs(200);
             continue;
         }
 
-        // Extract "lastUpdateId" from the response body with a simple scan
-        // (no simdjson — this is a cold-path operation on a small response).
-        static constexpr std::string_view kLastUpdateIdKey = "\"lastUpdateId\":";
-        const std::size_t markerPosition =
-            response.body.find(kLastUpdateIdKey);
+        const std::span<const uint8_t> body{
+            reinterpret_cast<const uint8_t*>(response.body.data()), response.body.size() };
 
-        if (markerPosition == std::string::npos)
+        const DepthIngest::SeedResult seedResult = ingest_.seed(symbol, body, snapshotUpdate);
+
+        if (seedResult == DepthIngest::SeedResult::PrecisionLoss)
         {
-            logger_.logWarning("IoThread: lastUpdateId missing in REST response");
+            ++totalPrecisionLossFrames_;
+            logger_.logError("IoThread: REST snapshot finer than precision scale");
+            if (rulesGuard_ != nullptr)
+                rulesGuard_->reportPrecisionLoss("depth snapshot");
+            return false;  // retrying cannot make the exchange coarser
+        }
+        if (seedResult == DepthIngest::SeedResult::Retry)
+        {
+            logger_.logWarning("IoThread: snapshot unusable or stale — re-fetching REST");
+            interruptibleSleepMs(200);
             continue;
         }
 
-        const std::size_t valueStart = markerPosition + kLastUpdateIdKey.size();
-        uint64_t lastUpdateId = 0u;
+        // The snapshot goes first: it replaces whatever the book held, and the
+        // spliced deltas (all newer than it) follow.
+        snapshotUpdate.receiveTimestampTicks = readCurrentTimestamp().ticks;
+        if (!pushToHotRing(snapshotUpdate))
+            return false;
 
-        for (std::size_t charIndex = valueStart;
-             charIndex < response.body.size(); ++charIndex)
-        {
-            const char digit = response.body[charIndex];
-            if (digit < '0' || digit > '9') break;
-            lastUpdateId = lastUpdateId * 10u +
-                           static_cast<uint64_t>(digit - '0');
-        }
-
-        if (lastUpdateId == 0u)
-        {
-            // Parsing produced 0 — either no digits were found or the response
-            // was malformed.  A snapshot with lastUpdateId=0 would corrupt the
-            // book; retry with a fresh request.
-            logger_.logWarning("IoThread: REST snapshot lastUpdateId is 0 — retrying");
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            continue;
-        }
-
-        synchronizer.onSnapshot(lastUpdateId);
-
-        if (synchronizer.syncState() == SyncState::SnapshotStale)
-        {
-            logger_.logWarning("IoThread: snapshot stale, re-fetching REST");
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            continue;  // retry with a fresh REST call
-        }
-
-        // Drain any buffered updates that were validated during the splice.
         DepthUpdate splicedUpdate{};
-        while (synchronizer.popSplicedUpdate(splicedUpdate))
-            static_cast<void>(hotRing_.tryPush(splicedUpdate));
+        while (ingest_.popSplicedUpdate(symbol, splicedUpdate))
+        {
+            if (!pushToHotRing(splicedUpdate))
+                return false;
+        }
 
         // Rate-limit REST calls: 200 ms between requests (Binance weight budget).
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        return;
+        interruptibleSleepMs(200);
+        return !stopRequested_.load(std::memory_order_relaxed);
     }
 
     logger_.logError("IoThread: failed to synchronise snapshot after retries");
+    return false;
 }
 
 // ---------------------------------------------------------------------------
-// synchronizerForSymbol
+// pushToHotRing / invalidateAllBooks / interruptibleSleepMs
 // ---------------------------------------------------------------------------
 
-BinanceBookSynchronizer& IoThread::synchronizerForSymbol(SymbolId symbol) noexcept
+bool IoThread::pushToHotRing(const DepthUpdate& update) noexcept
 {
-    switch (symbol)
+    if (hotRing_.tryPush(update)) [[likely]]
+        return true;
+
+    ++totalDroppedFrames_;
+    ringOverflowed_ = true;
+    logger_.logError("IoThread: hot ring full — update dropped, books will be re-seeded");
+    return false;
+}
+
+void IoThread::invalidateAllBooks() noexcept
+{
+    static constexpr SymbolId kSymbols[] = {
+        SymbolId::BtcUsdt, SymbolId::EthUsdt, SymbolId::EthBtc };
+
+    DepthUpdate marker{};
+    marker.kind           = DepthUpdateKind::Invalidate;
+    marker.isSynchronized = 0u;
+    marker.bidLevelCount  = 0u;
+    marker.askLevelCount  = 0u;
+
+    for (const SymbolId symbol : kSymbols)
     {
-    case SymbolId::BtcUsdt: return btcUsdtSynchronizer_;
-    case SymbolId::EthUsdt: return ethUsdtSynchronizer_;
-    case SymbolId::EthBtc:  return ethBtcSynchronizer_;
-    default:                return btcUsdtSynchronizer_;  // unreachable
+        marker.symbolId = symbol;
+        marker.receiveTimestampTicks = readCurrentTimestamp().ticks;
+
+        // The marker must not be lost: a book left standing would look healthy.
+        // The hot thread drains the ring, so this only waits for room.
+        while (!hotRing_.tryPush(marker))
+        {
+            if (stopRequested_.load(std::memory_order_relaxed))
+                return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+}
+
+void IoThread::interruptibleSleepMs(uint64_t milliseconds) noexcept
+{
+    static constexpr uint64_t kSliceMs = 50u;
+    while (milliseconds > 0u && !stopRequested_.load(std::memory_order_relaxed))
+    {
+        const uint64_t slice = std::min(milliseconds, kSliceMs);
+        std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+        milliseconds -= slice;
     }
 }
 
@@ -385,6 +461,21 @@ uint64_t IoThread::totalReconnects() const noexcept
 uint64_t IoThread::totalDroppedFrames() const noexcept
 {
     return totalDroppedFrames_;
+}
+
+uint64_t IoThread::totalTruncatedFrames() const noexcept
+{
+    return totalTruncatedFrames_;
+}
+
+uint64_t IoThread::totalPrecisionLossFrames() const noexcept
+{
+    return totalPrecisionLossFrames_;
+}
+
+uint64_t IoThread::totalSnapshotRefetches() const noexcept
+{
+    return totalSnapshotRefetches_;
 }
 
 }  // namespace arbitrage::core

@@ -2,6 +2,7 @@
 #include "network/inc/TlsConnection.hpp"
 
 #include "exchange/inc/BinanceTypes.hpp"
+#include "broker/inc/OrderWireFormat.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -36,27 +37,6 @@ constexpr std::string_view symbolIdToString(SymbolId symbolId) noexcept
     }
 }
 
-// Convert integer lots to decimal string with the correct step-size precision.
-// Returns number of characters written (excluding null terminator).
-int lotsToQuantityString(SymbolId symbolId, int64_t quantityLots,
-                         char* buffer, std::size_t bufferSize) noexcept
-{
-    switch (symbolId)
-    {
-        case SymbolId::BtcUsdt:
-            // kQuantityFactor_BtcUsdt = 100,000 → 5 decimal places
-            return std::snprintf(buffer, bufferSize, "%.5f",
-                                 static_cast<double>(quantityLots) / 100'000.0);
-        case SymbolId::EthUsdt:
-        case SymbolId::EthBtc:
-            // kQuantityFactor_Eth* = 10,000 → 4 decimal places
-            return std::snprintf(buffer, bufferSize, "%.4f",
-                                 static_cast<double>(quantityLots) / 10'000.0);
-        default:
-            return 0;
-    }
-}
-
 // Parse a uint64_t field from JSON: "fieldName":12345
 uint64_t extractJsonUint64(const std::string& json,
                             const char*         fieldName) noexcept
@@ -85,33 +65,6 @@ std::string extractJsonString(const std::string& json,
     const auto valueEnd   = json.find('"', valueStart);
     if (valueEnd == std::string::npos) return {};
     return json.substr(valueStart, valueEnd - valueStart);
-}
-
-// Fixed-point decimal string → integer lots.
-// Parses "0.00100000" with a given multiplier to produce integer ticks.
-// Avoids round-tripping through IEEE-754 double, preventing rounding errors.
-int64_t decimalStringToLots(const std::string& str, int64_t multiplier) noexcept
-{
-    if (str.empty()) return 0;
-    const char* ptr = str.c_str();
-
-    int64_t integerPart = 0;
-    while (*ptr >= '0' && *ptr <= '9')
-        integerPart = integerPart * 10 + (*ptr++ - '0');
-
-    int64_t result = integerPart * multiplier;
-
-    if (*ptr != '.') return result;
-    ++ptr;
-
-    int64_t remainingMultiplier = multiplier;
-    while (*ptr >= '0' && *ptr <= '9' && remainingMultiplier > 1)
-    {
-        remainingMultiplier /= 10;
-        result += (*ptr - '0') * remainingMultiplier;
-        ++ptr;
-    }
-    return result;
 }
 
 // Map Binance status string to OrderStatus enum.
@@ -251,8 +204,8 @@ OrderResult BinanceOrderRestClient::submitMarketOrder(
         return result;
 
     char quantityBuffer[32];
-    if (lotsToQuantityString(request.symbolId, request.quantityLots,
-                              quantityBuffer, sizeof(quantityBuffer)) <= 0)
+    if (formatOrderQuantity(request.symbolId, request.quantityLots,
+                            quantityBuffer, sizeof(quantityBuffer)) <= 0)
         return result;
 
     std::string queryBody;
@@ -288,51 +241,20 @@ OrderResult BinanceOrderRestClient::submitMarketOrder(
     result.status                      = parseOrderStatus(
         extractJsonString(responseBody, "status"));
 
-    // executedQty and cummulativeQuoteQty are decimal strings; convert to ticks.
-    // We store them as-is in the response since the LegRiskStateMachine will
-    // interpret them using symbol-specific precision factors.
-    // For now, parse as approximate int64_t (multiplied by the price factor).
-    // This is refined in Phase 5.6 when the LegRiskStateMachine reads fills.
-    const std::string executedQtyStr =
-        extractJsonString(responseBody, "executedQty");
-    const std::string quoteQtyStr =
-        extractJsonString(responseBody, "cummulativeQuoteQty");
-
-    if (!executedQtyStr.empty())
+    // An error body ({"code":-1013,"msg":"Filter failure: LOT_SIZE"}) means the
+    // exchange refused the order.  A filter failure means our model of its
+    // trading rules is wrong; the rules guard decides what to do about that.
     {
-        const int64_t quantityFactor =
-            (request.symbolId == SymbolId::BtcUsdt)
-                ? kQuantityFactor_BtcUsdt
-                : kQuantityFactor_EthUsdt;  // ETHBTC also uses 10,000
-        result.executedQuantityLots =
-            decimalStringToLots(executedQtyStr, quantityFactor);
+        bool isFilterFailure = false;
+        if (parseExchangeError(responseBody, result.exchangeErrorCode, isFilterFailure) &&
+            isFilterFailure)
+            result.flags |= kResultFilterRejection;
     }
 
-    if (!quoteQtyStr.empty())
-    {
-        // cummulativeQuoteQty is USDT (factor 100) or BTC (factor 1,000,000).
-        // For now parse at factor 100 (USDT); ETHBTC uses BTC which is refined
-        // in Phase 5.6 when the LegRiskStateMachine provides symbol context.
-        result.cumulativeQuoteQuantityTicks =
-            decimalStringToLots(quoteQtyStr, 100LL);
-    }
-
-    // Average fill price = cumulativeQuoteQty / executedQty.
-    // Use __int128 for the intermediate product to prevent overflow, and
-    // guard against executedQuantityLots == 0 (no division by zero).
-    if (result.executedQuantityLots > 0 && result.cumulativeQuoteQuantityTicks > 0)
-    {
-        const int64_t quantityFactor =
-            (request.symbolId == SymbolId::BtcUsdt)
-                ? kQuantityFactor_BtcUsdt
-                : kQuantityFactor_EthUsdt;
-
-        result.avgFillPriceTicks = static_cast<int64_t>(
-            (static_cast<__int128>(result.cumulativeQuoteQuantityTicks) *
-             quantityFactor) /
-            result.executedQuantityLots
-        );
-    }
+    applyFilledAmounts(request.symbolId, request.side,
+                       extractJsonString(responseBody, "executedQty"),
+                       extractJsonString(responseBody, "cummulativeQuoteQty"),
+                       result);
 
     return result;
 }

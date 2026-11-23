@@ -11,8 +11,33 @@ namespace arbitrage::book {
 void OrderBook::applyDepthUpdate(
     const arbitrage::exchange::DepthUpdate& update) noexcept
 {
+    using arbitrage::exchange::DepthUpdateKind;
+
+    // Invalidate does not need isSynchronized: it is the I/O thread withdrawing
+    // its vouching for this symbol, and must always take effect.
+    if (update.kind == DepthUpdateKind::Invalidate)
+    {
+        bidCount_    = 0u;
+        askCount_    = 0u;
+        invalidated_ = true;
+        return;
+    }
+
     if (update.isSynchronized == 0u)
     {
+        return;
+    }
+
+    if (update.kind == DepthUpdateKind::Snapshot)
+    {
+        // A snapshot IS the book: nothing from before it may survive.
+        bidCount_    = 0u;
+        askCount_    = 0u;
+        invalidated_ = false;
+    }
+    else if (invalidated_)
+    {
+        // A delta against a book that has lost its base is meaningless.
         return;
     }
 
@@ -39,15 +64,17 @@ void OrderBook::applyDepthUpdate(
 
 void OrderBook::reset(arbitrage::exchange::SymbolId symbolId) noexcept
 {
-    symbolId_ = symbolId;
-    bidCount_ = 0u;
-    askCount_ = 0u;
+    symbolId_    = symbolId;
+    bidCount_    = 0u;
+    askCount_    = 0u;
+    invalidated_ = false;
 }
 
 void OrderBook::reset() noexcept
 {
-    bidCount_ = 0u;
-    askCount_ = 0u;
+    bidCount_    = 0u;
+    askCount_    = 0u;
+    invalidated_ = false;
 }
 
 // ---------------------------------------------------------------------------

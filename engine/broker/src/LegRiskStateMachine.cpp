@@ -1,11 +1,42 @@
 #include "broker/inc/LegRiskStateMachine.hpp"
 #include "exchange/inc/BinanceTypes.hpp"
+#include "exchange/inc/PrecisionTable.hpp"
 
 namespace arbitrage::broker {
 
 using namespace arbitrage::exchange;
 using namespace arbitrage::book;
 using namespace arbitrage::strategy;
+
+namespace {
+
+// ETHBTC fill amounts are BTC at kBtcAmountScale (1e-8).  BTC lots (the BTCUSDT order
+// quantity scale) are a power-of-ten coarsening of it, so each lot is an exact whole
+// number of amount units.
+[[nodiscard]] int64_t amountUnitsPerBtcLot() noexcept
+{
+    return kBtcAmountScale / precision().btcLot;
+}
+
+// Received BTC counts down (never plan to sell more than arrived); spent BTC counts
+// up (never understate what left the account).
+[[nodiscard]] int64_t btcAmountToLotsDown(int64_t amount) noexcept
+{
+    return amount / amountUnitsPerBtcLot();
+}
+
+[[nodiscard]] int64_t btcAmountToLotsUp(int64_t amount) noexcept
+{
+    const int64_t unit = amountUnitsPerBtcLot();
+    return (amount + unit - 1) / unit;
+}
+
+[[nodiscard]] int64_t btcLotsToAmount(int64_t lots) noexcept
+{
+    return lots * amountUnitsPerBtcLot();
+}
+
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // attempt
@@ -71,12 +102,8 @@ void LegRiskStateMachine::onOrderResult(const OrderResult& result) noexcept
 
                 if (direction_ == TradeDirection::BToA)
                 {
-                    // BUY ETHBTC: BTC spent = cumulativeQuoteQty_parsed × 1000.
-                    // cumulativeQuoteQty was parsed with factor 100 (see BinanceOrderRestClient.cpp);
-                    // correct to BTC lots: × (kQuantityFactor_BtcUsdt / 100) = × 1000.
-                    netBtcInventoryLots_ -=
-                        result.cumulativeQuoteQuantityTicks *
-                        (kQuantityFactor_BtcUsdt / 100LL);
+                    // BUY ETHBTC: the quote asset is BTC, an exact 1e-8 amount.
+                    netBtcInventoryLots_ -= btcAmountToLotsUp(result.cumulativeQuoteQuantityTicks);
                 }
 
                 buildLeg2Request();
@@ -101,10 +128,8 @@ void LegRiskStateMachine::onOrderResult(const OrderResult& result) noexcept
 
                 if (direction_ == TradeDirection::AToB)
                 {
-                    // SELL ETHBTC: BTC received = cumulativeQuoteQty_parsed × 1000.
-                    netBtcInventoryLots_ +=
-                        result.cumulativeQuoteQuantityTicks *
-                        (kQuantityFactor_BtcUsdt / 100LL);
+                    // SELL ETHBTC: BTC received, an exact 1e-8 amount.
+                    netBtcInventoryLots_ += btcAmountToLotsDown(result.cumulativeQuoteQuantityTicks);
                 }
 
                 if (result.status == OrderStatus::PartiallyFilled)
@@ -237,35 +262,35 @@ void LegRiskStateMachine::buildLeg1Request(
     const CrossRateSnapshot&     snapshot) noexcept
 {
     leg1Request_ = {};
+    const PrecisionTable& scales = precision();
 
     if (direction_ == TradeDirection::AToB)
     {
         // Direction A: BUY ETHUSDT — spend USDT, receive ETH.
-        // ETH lots = notionalUsdtTicks × kQuantityFactor_EthUsdt / ethUsdtAskPriceTicks
+        // ETH lots = notionalUsdtTicks × ethLot / ethUsdtAskPriceTicks
         leg1Request_.symbolId = SymbolId::EthUsdt;
         leg1Request_.side     = OrderSide::Buy;
         if (snapshot.ethUsdtBestAskPriceTicks > 0)
         {
-            leg1Request_.quantityLots =
-                opportunity.maximumNotionalUsdtTicks *
-                kQuantityFactor_EthUsdt /
-                snapshot.ethUsdtBestAskPriceTicks;
+            leg1Request_.quantityLots = static_cast<int64_t>(
+                static_cast<__int128>(opportunity.maximumNotionalUsdtTicks) *
+                scales.ethLot /
+                snapshot.ethUsdtBestAskPriceTicks);
         }
     }
     else
     {
         // Direction B: BUY ETHBTC — spend BTC, receive ETH.
-        // ETH lots = notionalUsdtTicks × kPriceFactor_EthBtc × kQuantityFactor_EthBtc
+        // ETH lots = notionalUsdtTicks × ethBtcPrice × ethLot
         //            / (btcUsdtAskPriceTicks × ethBtcAskPriceTicks)
-        // Intermediate product can exceed int64_t → __int128.
         leg1Request_.symbolId = SymbolId::EthBtc;
         leg1Request_.side     = OrderSide::Buy;
         if (snapshot.btcUsdtBestAskPriceTicks > 0 && snapshot.ethBtcBestAskPriceTicks > 0)
         {
             leg1Request_.quantityLots = static_cast<int64_t>(
                 static_cast<__int128>(opportunity.maximumNotionalUsdtTicks) *
-                kPriceFactor_EthBtc *
-                kQuantityFactor_EthBtc /
+                scales.ethBtcPrice *
+                scales.ethLot /
                 (static_cast<__int128>(snapshot.btcUsdtBestAskPriceTicks) *
                  snapshot.ethBtcBestAskPriceTicks));
         }
@@ -308,20 +333,18 @@ void LegRiskStateMachine::buildLeg3Request() noexcept
     if (direction_ == TradeDirection::AToB)
     {
         // Direction A: SELL BTCUSDT — sell BTC received from leg 2 (SELL ETHBTC).
-        // cumulativeQuoteQuantityTicks for ETHBTC was parsed with factor 100
-        // (see BinanceOrderRestClient.cpp comment).  Correct to BTC lots:
-        // BTC lots = ticks × kQuantityFactor_BtcUsdt / 100 = ticks × 1000.
+        // The ETHBTC quote amount is an exact 1e-8 BTC amount; converting it to lots
+        // rounds DOWN, so this never asks to sell more BTC than leg 2 delivered and the
+        // result is a whole number of lots (a valid BTCUSDT quantity increment).
         leg3Request_.symbolId     = SymbolId::BtcUsdt;
         leg3Request_.side         = OrderSide::Sell;
-        leg3Request_.quantityLots =
-            leg2Result_.cumulativeQuoteQuantityTicks *
-            (kQuantityFactor_BtcUsdt / 100LL);
+        leg3Request_.quantityLots = btcAmountToLotsDown(leg2Result_.cumulativeQuoteQuantityTicks);
     }
     else
     {
         // Direction B: BUY BTCUSDT — buy BTC with USDT received from leg 2 (SELL ETHUSDT).
-        // cumulativeQuoteQuantityTicks for ETHUSDT was parsed with factor 100 (correct).
-        // BTC lots = USDT ticks × kQuantityFactor_BtcUsdt / btcUsdtAsk
+        // cumulativeQuoteQuantityTicks for ETHUSDT is USDT ticks.
+        // BTC lots = USDT ticks × btcLot / btcUsdtAsk
         //
         // Safety margin (10 bps): the snapshot ask price was captured at attempt() time,
         // ~100-300 ms before this request is built.  If BTC/USDT moved up during that
@@ -334,7 +357,7 @@ void LegRiskStateMachine::buildLeg3Request() noexcept
         {
             leg3Request_.quantityLots = static_cast<int64_t>(
                 static_cast<__int128>(leg2Result_.cumulativeQuoteQuantityTicks) *
-                kQuantityFactor_BtcUsdt *
+                precision().btcLot *
                 999LL /
                 (static_cast<__int128>(btcUsdtAskSnapshotPriceTicks_) * 1000LL));
         }
@@ -384,6 +407,16 @@ void LegRiskStateMachine::buildUnwindRequest(bool afterLeg2Filled) noexcept
 }
 
 // ---------------------------------------------------------------------------
+// btcAmountToUsdtTicks — exact 1e-8 BTC amount at the snapshot BTC/USDT bid.
+// ---------------------------------------------------------------------------
+
+int64_t LegRiskStateMachine::btcAmountToUsdtTicks(int64_t btcAmount) const noexcept
+{
+    return static_cast<int64_t>(
+        static_cast<__int128>(btcAmount) * btcUsdtBidSnapshotPriceTicks_ / kBtcAmountScale);
+}
+
+// ---------------------------------------------------------------------------
 // computePnlOnComplete
 // ---------------------------------------------------------------------------
 
@@ -400,16 +433,11 @@ void LegRiskStateMachine::computePnlOnComplete(const OrderResult& leg3Result) no
     }
     else
     {
-        // BTC received (leg 3 BUY BTCUSDT executedQty) minus
-        // BTC spent (leg 1 BUY ETHBTC cumulativeQuoteQty × 1000).
-        // Convert net BTC lots to USDT ticks using the snapshot BTC/USDT bid price.
-        const int64_t btcBoughtLots =
-            leg3Result.executedQuantityLots;
-        const int64_t btcSpentLots  =
-            leg1Result_.cumulativeQuoteQuantityTicks * (kQuantityFactor_BtcUsdt / 100LL);
-        const int64_t netBtcLots    = btcBoughtLots - btcSpentLots;
-        realizedPnlUsdtTicks_       =
-            netBtcLots * btcUsdtBidSnapshotPriceTicks_ / kQuantityFactor_BtcUsdt;
+        // BTC bought (leg 3 BUY BTCUSDT executedQty, in lots) minus BTC spent (leg 1
+        // BUY ETHBTC quote amount, exact 1e-8), valued at the snapshot BTC/USDT bid.
+        const int64_t btcBoughtAmount = btcLotsToAmount(leg3Result.executedQuantityLots);
+        const int64_t btcSpentAmount  = leg1Result_.cumulativeQuoteQuantityTicks;
+        realizedPnlUsdtTicks_         = btcAmountToUsdtTicks(btcBoughtAmount - btcSpentAmount);
     }
 }
 
@@ -431,24 +459,20 @@ void LegRiskStateMachine::computePnlOnUnwind(const OrderResult& unwindResult) no
     else
     {
         // Direction B: unwind is SELL ETHBTC (after leg 2 fail) or BUY BTCUSDT (after leg 3 fail).
-        int64_t btcReceivedLots = 0;
+        int64_t btcReceivedAmount = 0;
         if (unwindRequest_.symbolId == SymbolId::EthBtc &&
             unwindRequest_.side     == OrderSide::Sell)
         {
-            // Sold ETH back for BTC: BTC received = cumulativeQuoteQty × 1000.
-            btcReceivedLots =
-                unwindResult.cumulativeQuoteQuantityTicks * (kQuantityFactor_BtcUsdt / 100LL);
+            // Sold ETH back for BTC: BTC received is the exact quote amount.
+            btcReceivedAmount = unwindResult.cumulativeQuoteQuantityTicks;
         }
         else
         {
-            // Bought BTC back with USDT: BTC received = executedQuantityLots.
-            btcReceivedLots = unwindResult.executedQuantityLots;
+            // Bought BTC back with USDT: BTC received = executed lots.
+            btcReceivedAmount = btcLotsToAmount(unwindResult.executedQuantityLots);
         }
-        const int64_t btcSpentLots  =
-            leg1Result_.cumulativeQuoteQuantityTicks * (kQuantityFactor_BtcUsdt / 100LL);
-        const int64_t netBtcLots    = btcReceivedLots - btcSpentLots;
-        realizedPnlUsdtTicks_       =
-            netBtcLots * btcUsdtBidSnapshotPriceTicks_ / kQuantityFactor_BtcUsdt;
+        const int64_t btcSpentAmount = leg1Result_.cumulativeQuoteQuantityTicks;
+        realizedPnlUsdtTicks_        = btcAmountToUsdtTicks(btcReceivedAmount - btcSpentAmount);
     }
 }
 

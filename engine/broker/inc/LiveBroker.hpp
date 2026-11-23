@@ -68,6 +68,13 @@ public:
     // Hot thread is the sole runtime consumer; owner may drain only after it joins.
     void processCompletedAttempts() noexcept;
 
+    // Attach the exchange-rules guard.  Call before start().  Without one,
+    // start() refuses to launch order execution and attemptTrade() returns false.
+    void setRulesGuard(arbitrage::exchange::ExchangeRulesGuard* guard) noexcept;
+
+    // True when no attempt is queued or executing (see OrderIoThread::isQuiescent).
+    [[nodiscard]] bool isQuiescent() const noexcept;
+
     // Pin the order I/O thread to the given core and start processing.
     void start(int orderIoThreadCoreIndex) noexcept;
 
@@ -116,6 +123,8 @@ private:
     // Aborted-position alert file: written when LegRiskStateMachine reaches Aborted.
     // Opened once in start(), closed in stop().
     int abortedAlertFd_{ -1 };
+
+    arbitrage::exchange::ExchangeRulesGuard* rulesGuard_{ nullptr };
 };
 
 }  // namespace arbitrage::broker

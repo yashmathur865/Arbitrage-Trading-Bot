@@ -33,10 +33,16 @@ OrderIoThread::OrderIoThread(
     , userDataStream_{ listenKeyManager_, useTestnet }
 {}
 
-void OrderIoThread::setExchangeInfo(
-    const arbitrage::exchange::ExchangeInfo& info) noexcept
+void OrderIoThread::setRulesGuard(arbitrage::exchange::ExchangeRulesGuard* guard) noexcept
 {
-    exchangeInfo_ = info;
+    rulesGuard_ = guard;
+}
+
+bool OrderIoThread::isQuiescent() const noexcept
+{
+    return signalRing_.isEmpty() &&
+           attemptsStarted_.load(std::memory_order_acquire) ==
+           attemptsFinished_.load(std::memory_order_acquire);
 }
 
 // ---------------------------------------------------------------------------
@@ -116,7 +122,9 @@ void OrderIoThread::threadLoop() noexcept
     {
         if (signalRing_.tryPop(signal))
         {
+            attemptsStarted_.fetch_add(1u, std::memory_order_release);
             processSignal(signal);
+            attemptsFinished_.fetch_add(1u, std::memory_order_release);
         }
         else
         {
@@ -139,6 +147,11 @@ void OrderIoThread::processSignal(const TradingSignal& signal) noexcept
     if (!killSwitch_.isTradingAllowed())
         return;
 
+    // The rules gate is checked once, here, at the attempt boundary — never between
+    // legs.  A trade that has started must finish or unwind; only NEW attempts stop.
+    if (rulesGuard_ == nullptr || !rulesGuard_->isTradingAllowed())
+        return;
+
     if (!stateMachine_.attempt(signal.opportunity, signal.snapshot))
         return;
 
@@ -157,10 +170,11 @@ void OrderIoThread::processSignal(const TradingSignal& signal) noexcept
         OrderRequest orderRequest   = stateMachine_.currentOrderRequest();
         orderRequest.clientOrderId  = readCurrentTimestamp().ticks;
 
-        // Validate and adjust lot sizes before submission (6.6).
-        const auto& filters = exchangeInfo_.filtersFor(orderRequest.symbolId);
-        if (filters.loaded)
+        // Validate and adjust the quantity against the exchange's verified rules.
+        // There is no "skip if unavailable" path: the guard was checked at the top of
+        // this attempt, and an order that fails validation is never sent.
         {
+            const auto& limits = rulesGuard_->rules().limitsFor(orderRequest.symbolId);
             int64_t estimatedPriceTicks = 0;
             switch (orderRequest.symbolId)
             {
@@ -183,9 +197,13 @@ void OrderIoThread::processSignal(const TradingSignal& signal) noexcept
                     break;
             }
             const ValidationResult validation =
-                validateAndAdjustQuantity(orderRequest, filters, estimatedPriceTicks);
+                validateAndAdjustQuantity(orderRequest, limits, estimatedPriceTicks);
             if (!validation.valid)
             {
+                std::fprintf(stderr, "[OrderIoThread] order not sent (%s): %s\n",
+                             orderRequest.symbolId == SymbolId::BtcUsdt ? "BTCUSDT" :
+                             orderRequest.symbolId == SymbolId::EthUsdt ? "ETHUSDT" : "ETHBTC",
+                             validation.failureReason());
                 OrderResult localError{};
                 localError.status = OrderStatus::LocalError;
                 stateMachine_.onOrderResult(localError);
@@ -205,6 +223,14 @@ void OrderIoThread::processSignal(const TradingSignal& signal) noexcept
 
         rateLimiter_.recordOrderSent();
         killSwitch_.writeHeartbeat();
+
+        // The exchange rejected the order on a trading-rule filter our validator had
+        // accepted, or a fill carried digits finer than our scale: our model of the
+        // rules is wrong.  The guard re-verifies immediately and closes the gate.
+        if ((result.flags & kResultFilterRejection) != 0u)
+            rulesGuard_->reportFilterRejection();
+        if ((result.flags & kResultInexactQuantity) != 0u)
+            rulesGuard_->reportPrecisionLoss("order fill");
 
         // Stamp when the final leg fills for execution latency measurement.
         if (!stateMachine_.needsOrderSubmission() ||

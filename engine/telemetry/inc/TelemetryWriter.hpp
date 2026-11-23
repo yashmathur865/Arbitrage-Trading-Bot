@@ -28,6 +28,7 @@
 // Forward declaration: avoids pulling the full broker stack into every consumer.
 namespace arbitrage::broker { class LiveBroker; }
 namespace arbitrage::broker { class ExecutionMetrics; }
+namespace arbitrage::exchange { class ExchangeRulesGuard; }
 
 namespace arbitrage::telemetry {
 
@@ -43,6 +44,9 @@ public:
 
     ~TelemetryWriter() noexcept;
 
+    // Optional: report the exchange-rules gate (adds a "rules" section).  Call before start().
+    void setRulesGuard(const arbitrage::exchange::ExchangeRulesGuard* guard) noexcept { rulesGuard_ = guard; }
+
     // Launch the background writer thread.
     void start() noexcept;
 
@@ -52,6 +56,7 @@ public:
 private:
     const arbitrage::core::Engine&         engine_;
     const arbitrage::broker::LiveBroker*   broker_;
+    const arbitrage::exchange::ExchangeRulesGuard* rulesGuard_{ nullptr };
     std::string                            outputPath_;
     std::string                            tempPath_;   // outputPath_ + ".tmp"
     int                                    intervalMs_;

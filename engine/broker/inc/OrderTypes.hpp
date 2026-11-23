@@ -80,7 +80,9 @@ static_assert(sizeof(OrderFill) == 24u,
 //   offset  0: exchangeOrderId                (uint64_t,  8)
 //   offset  8: clientOrderId                  (uint64_t,  8)
 //   offset 16: status                         (uint8_t,   1)
-//   offset 17: [7 bytes padding]
+//   offset 17: flags                          (uint8_t,   1)  OrderResultFlags bits
+//   offset 18: [2 bytes padding]
+//   offset 20: exchangeErrorCode              (int32_t,   4)  Binance "code", 0 if none
 //   offset 24: executedQuantityLots            (int64_t,   8)
 //   offset 32: cumulativeQuoteQuantityTicks    (int64_t,   8)
 //   offset 40: avgFillPriceTicks               (int64_t,   8)
@@ -93,11 +95,20 @@ static_assert(sizeof(OrderFill) == 24u,
 
 static constexpr uint32_t kMaxFillsPerOrder = 8u;
 
+// Bits in OrderResult::flags.
+enum OrderResultFlags : uint8_t
+{
+    kResultInexactQuantity = 1u << 0,   // executedQty had digits finer than the precision scale
+    kResultFilterRejection = 1u << 1,   // exchange rejected the order on a trading-rule filter
+};
+
 struct OrderResult
 {
     uint64_t    exchangeOrderId{ 0u };
     uint64_t    clientOrderId{ 0u };
     OrderStatus status{ OrderStatus::LocalError };
+    uint8_t     flags{ 0u };
+    int32_t     exchangeErrorCode{ 0 };
 
     int64_t  executedQuantityLots{ 0 };
     int64_t  cumulativeQuoteQuantityTicks{ 0 };  // total USDT/BTC spent or received

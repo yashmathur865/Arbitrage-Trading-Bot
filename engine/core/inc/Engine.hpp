@@ -20,6 +20,7 @@
 
 // Forward declaration: avoids pulling the broker stack into every Engine consumer.
 namespace arbitrage::broker { class LiveBroker; }
+namespace arbitrage::exchange { class ExchangeRulesGuard; }
 
 namespace arbitrage::core {
 
@@ -46,6 +47,10 @@ struct EngineConfig
     // When non-null, every profitable signal is queued to the broker's
     // OrderIoThread via a non-blocking SPSC ring push.
     arbitrage::broker::LiveBroker* liveBroker_{ nullptr };
+
+    // Optional rules guard: the I/O thread reports depth data finer than the
+    // process precision to it, which closes the trading gate.
+    arbitrage::exchange::ExchangeRulesGuard* rulesGuard_{ nullptr };
 };
 
 // ---------------------------------------------------------------------------
@@ -70,6 +75,10 @@ public:
     // The HotThread will call broker->attemptTrade() for every profitable signal
     // and drain results via broker->processCompletedAttempts() on each tick.
     void setBroker(arbitrage::broker::LiveBroker* broker) noexcept;
+
+    // Attach the rules guard before calling start(): the I/O thread reports
+    // depth data finer than the process precision to it.
+    void setRulesGuard(arbitrage::exchange::ExchangeRulesGuard* guard) noexcept;
 
     // -----------------------------------------------------------------------
     // Metrics — valid only after stop() returns (threads joined, values final).
