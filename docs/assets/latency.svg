@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 556" width="1280" height="556" role="img" aria-labelledby="t d">
+  <title id="t">Latency per pipeline stage (log scale)</title>
+  <desc id="d">p50 and p99 latency per stage: ring push and pop, strategy evaluation, order-book apply.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#060a15"/><stop offset=".6" stop-color="#0b1130"/><stop offset="1" stop-color="#140f32"/>
+    </linearGradient>
+    <linearGradient id="gCyan" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0ea5e9"/><stop offset="1" stop-color="#22d3ee"/></linearGradient>
+    <linearGradient id="gGreen" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#059669"/><stop offset="1" stop-color="#34d399"/></linearGradient>
+    <linearGradient id="gViolet" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#6d28d9"/><stop offset="1" stop-color="#a78bfa"/></linearGradient>
+    <linearGradient id="gPink" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#db2777"/><stop offset="1" stop-color="#fb7185"/></linearGradient>
+    <linearGradient id="gAmber" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#d97706"/><stop offset="1" stop-color="#fbbf24"/></linearGradient>
+    <linearGradient id="gSlate" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#475569"/><stop offset="1" stop-color="#94a3b8"/></linearGradient>
+    <linearGradient id="gBlue" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2563eb"/><stop offset="1" stop-color="#60a5fa"/></linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#7aa2ff" stroke-opacity=".05"/></pattern>
+    <clipPath id="card"><rect width="1280" height="556" rx="20"/></clipPath>
+    <style>.sans{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,sans-serif}.mono{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace}</style>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect width="1280" height="556" fill="url(#bg)"/>
+    <rect width="1280" height="556" fill="url(#grid)"/>
+    <text x="48" y="60" class="sans" font-size="28" font-weight="800" fill="#f1f5f9">Latency per pipeline stage</text>
+    <text x="48" y="90" class="sans" font-size="16" fill="#8b9ab8">Log scale. Solid bar = p50, faint extension = p99. Offline rows: 1M samples. Live rows: median of three 120 s runs on Binance&#x27;s public feed.</text>
+    <line x1="400.0" y1="132" x2="400.0" y2="400" stroke="#7aa2ff" stroke-opacity=".16" stroke-dasharray="3 6"/>
+    <text x="400.0" y="424" text-anchor="middle" class="mono" font-size="14" fill="#8b9ab8">10 ns</text>
+    <line x1="550.0" y1="132" x2="550.0" y2="400" stroke="#7aa2ff" stroke-opacity=".16" stroke-dasharray="3 6"/>
+    <text x="550.0" y="424" text-anchor="middle" class="mono" font-size="14" fill="#8b9ab8">100 ns</text>
+    <line x1="700.0" y1="132" x2="700.0" y2="400" stroke="#7aa2ff" stroke-opacity=".16" stroke-dasharray="3 6"/>
+    <text x="700.0" y="424" text-anchor="middle" class="mono" font-size="14" fill="#8b9ab8">1 µs</text>
+    <line x1="850.0" y1="132" x2="850.0" y2="400" stroke="#7aa2ff" stroke-opacity=".16" stroke-dasharray="3 6"/>
+    <text x="850.0" y="424" text-anchor="middle" class="mono" font-size="14" fill="#8b9ab8">10 µs</text>
+    <line x1="1000.0" y1="132" x2="1000.0" y2="400" stroke="#7aa2ff" stroke-opacity=".16" stroke-dasharray="3 6"/>
+    <text x="1000.0" y="424" text-anchor="middle" class="mono" font-size="14" fill="#8b9ab8">100 µs</text>
+    <text x="48" y="168" class="sans" font-size="19" font-weight="700" fill="#f1f5f9">Empty probe</text>
+    <text x="48" y="188" class="sans" font-size="13.5" fill="#8b9ab8">clock-read floor: two rdtsc reads · offline</text>
+    <rect x="400" y="152" width="38.3" height="30" rx="8" fill="#94a3b8" fill-opacity=".22"/>
+    <rect x="400" y="152" width="17.1" height="30" rx="8" fill="url(#gSlate)"/>
+    <text x="450.3" y="172" class="mono" font-size="14.5" font-weight="700" fill="#e2e8f0">p50 13 ns  ·  p99 18 ns</text>
+    <text x="48" y="230" class="sans" font-size="19" font-weight="700" fill="#f1f5f9">SPSC ring push + pop</text>
+    <text x="48" y="250" class="sans" font-size="13.5" fill="#8b9ab8">lock-free queue, single thread · offline</text>
+    <rect x="400" y="214" width="48.3" height="30" rx="8" fill="#a78bfa" fill-opacity=".22"/>
+    <rect x="400" y="214" width="17.1" height="30" rx="8" fill="url(#gViolet)"/>
+    <text x="460.3" y="234" class="mono" font-size="14.5" font-weight="700" fill="#e2e8f0">p50 13 ns  ·  p99 21 ns</text>
+    <text x="48" y="292" class="sans" font-size="19" font-weight="700" fill="#f1f5f9">Strategy evaluate()</text>
+    <text x="48" y="312" class="sans" font-size="13.5" fill="#8b9ab8">fixed-point triangle math, __int128 · live feed</text>
+    <rect x="400" y="276" width="342.5" height="30" rx="8" fill="#34d399" fill-opacity=".22"/>
+    <rect x="400" y="276" width="245.3" height="30" rx="8" fill="url(#gGreen)"/>
+    <text x="754.5" y="296" class="mono" font-size="14.5" font-weight="700" fill="#e2e8f0">p50 432 ns  ·  p99 1.92 µs</text>
+    <text x="48" y="354" class="sans" font-size="19" font-weight="700" fill="#f1f5f9">Book delta apply</text>
+    <text x="48" y="374" class="sans" font-size="13.5" fill="#8b9ab8">flat-array order book · live feed</text>
+    <rect x="400" y="338" width="505.8" height="30" rx="8" fill="#22d3ee" fill-opacity=".22"/>
+    <rect x="400" y="338" width="301.5" height="30" rx="8" fill="url(#gCyan)"/>
+    <text x="917.8" y="358" class="mono" font-size="14.5" font-weight="700" fill="#e2e8f0">p50 1.02 µs  ·  p99 23.55 µs</text>
+    <g transform="translate(48,452)">
+      <rect width="1184" height="46" rx="12" fill="#0f1a38" stroke="#fbbf24" stroke-opacity=".35"/>
+      <text x="20" y="29" class="sans" font-size="15.5" fill="#fde68a">For scale: a round trip to Binance over the public internet is 10–100 ms, which is 10,000,000–100,000,000 ns. Compute is not the bottleneck; the network is.</text>
+    </g>
+    <text x="48" y="532" class="sans" font-size="14" fill="#6f7fa3">Intel Core i5-1135G7 laptop (4 cores / 8 threads) under WSL2: no core isolation, no real-time priority, so tails are noisier than on tuned bare metal.</text>
+  </g>
+  <rect x=".5" y=".5" width="1279" height="555" rx="19.5" fill="none" stroke="#7aa2ff" stroke-opacity=".25"/>
+</svg>

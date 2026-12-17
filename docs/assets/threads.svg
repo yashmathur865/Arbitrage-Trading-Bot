@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 470" width="1280" height="470" role="img" aria-labelledby="t d">
+  <title id="t">Where each thread spends its CPU time</title>
+  <desc id="d">Share of CPU time in user mode versus kernel mode for the engine&#x27;s threads during a live 100 s run.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#060a15"/><stop offset=".6" stop-color="#0b1130"/><stop offset="1" stop-color="#140f32"/>
+    </linearGradient>
+    <linearGradient id="gCyan" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0ea5e9"/><stop offset="1" stop-color="#22d3ee"/></linearGradient>
+    <linearGradient id="gGreen" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#059669"/><stop offset="1" stop-color="#34d399"/></linearGradient>
+    <linearGradient id="gViolet" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#6d28d9"/><stop offset="1" stop-color="#a78bfa"/></linearGradient>
+    <linearGradient id="gPink" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#db2777"/><stop offset="1" stop-color="#fb7185"/></linearGradient>
+    <linearGradient id="gAmber" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#d97706"/><stop offset="1" stop-color="#fbbf24"/></linearGradient>
+    <linearGradient id="gSlate" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#475569"/><stop offset="1" stop-color="#94a3b8"/></linearGradient>
+    <linearGradient id="gBlue" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2563eb"/><stop offset="1" stop-color="#60a5fa"/></linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#7aa2ff" stroke-opacity=".05"/></pattern>
+    <clipPath id="card"><rect width="1280" height="470" rx="20"/></clipPath>
+    <style>.sans{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,sans-serif}.mono{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace}</style>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect width="1280" height="470" fill="url(#bg)"/>
+    <rect width="1280" height="470" fill="url(#grid)"/>
+    <text x="48" y="60" class="sans" font-size="28" font-weight="800" fill="#f1f5f9">Where each thread spends its CPU time</text>
+    <text x="48" y="90" class="sans" font-size="16" fill="#8b9ab8">Live Binance feed, sampled from /proc after 100 s. The hot thread never enters the kernel; the threads that do I/O are kernel-heavy by design.</text>
+    <g transform="translate(48,128)">
+      <rect width="16" height="16" rx="4" fill="url(#gCyan)"/><text x="26" y="13" class="sans" font-size="14" fill="#cbd5e1">user mode (our code)</text>
+      <rect x="196" width="16" height="16" rx="4" fill="url(#gPink)"/><text x="222" y="13" class="sans" font-size="14" fill="#cbd5e1">kernel mode (system calls)</text>
+    </g>
+    <text x="48" y="206" class="sans" font-size="20" font-weight="700" fill="#f1f5f9">Hot thread</text>
+    <text x="48" y="228" class="sans" font-size="14" fill="#8b9ab8">pinned to core 4 · busy-polls the ring</text>
+    <rect x="400" y="190" width="520" height="34" rx="9" fill="#111a33"/>
+    <rect x="400" y="190" width="517.6" height="34" rx="9" fill="url(#gCyan)"/>
+    <rect x="914.0" y="190" width="6" height="34" rx="3" fill="url(#gPink)"/>
+    <text x="414" y="212" class="mono" font-size="15" font-weight="800" fill="#04222b">99.5% user</text>
+    <text x="920" y="182" text-anchor="end" class="mono" font-size="14" font-weight="800" fill="#fb7185">0.5% kernel</text>
+    <text x="956" y="206" class="sans" font-size="20" font-weight="800" fill="#fbbf24">1</text>
+    <text x="956" y="228" class="sans" font-size="14" fill="#8b9ab8">voluntary context switch</text>
+    <text x="48" y="288" class="sans" font-size="20" font-weight="700" fill="#f1f5f9">Market-data I/O thread</text>
+    <text x="48" y="310" class="sans" font-size="14" fill="#8b9ab8">pinned to core 2 · blocks on the socket</text>
+    <rect x="400" y="272" width="520" height="34" rx="9" fill="#111a33"/>
+    <path d="M409,272 h404.9 v34 h-404.9 a9,9 0 0 1 -9,-9 v-16 a9,9 0 0 1 9,-9 z" fill="url(#gCyan)"/>
+    <path d="M813.9,272 h97.1 a9,9 0 0 1 9,9 v16 a9,9 0 0 1 -9,9 h-97.1 z" fill="url(#gPink)"/>
+    <text x="414" y="294" class="mono" font-size="15" font-weight="800" fill="#04222b">79.6% user</text>
+    <text x="920" y="264" text-anchor="end" class="mono" font-size="14" font-weight="800" fill="#fb7185">20.4% kernel</text>
+    <text x="956" y="288" class="sans" font-size="20" font-weight="800" fill="#fbbf24">1,464</text>
+    <text x="956" y="310" class="sans" font-size="14" fill="#8b9ab8">voluntary context switches</text>
+    <text x="48" y="370" class="sans" font-size="20" font-weight="700" fill="#f1f5f9">Logger and recorder</text>
+    <text x="48" y="392" class="sans" font-size="14" fill="#8b9ab8">unpinned · sleep 100 µs when idle (each)</text>
+    <rect x="400" y="354" width="520" height="34" rx="9" fill="#111a33"/>
+    <path d="M409,354 h123.2 v34 h-123.2 a9,9 0 0 1 -9,-9 v-16 a9,9 0 0 1 9,-9 z" fill="url(#gCyan)"/>
+    <path d="M532.2,354 h378.8 a9,9 0 0 1 9,9 v16 a9,9 0 0 1 -9,9 h-378.8 z" fill="url(#gPink)"/>
+    <text x="414" y="376" class="mono" font-size="15" font-weight="800" fill="#04222b">25.4% user</text>
+    <text x="544.2" y="376" class="mono" font-size="15" font-weight="800" fill="#3b0b1f">74.6% kernel</text>
+    <text x="956" y="370" class="sans" font-size="20" font-weight="800" fill="#fbbf24">~493,000</text>
+    <text x="956" y="392" class="sans" font-size="14" fill="#8b9ab8">voluntary context switches</text>
+    <text x="48" y="448" class="sans" font-size="14" fill="#6f7fa3">Measured with strategy_validation (120 s live run) while sampling /proc/PID/task/TID: utime, stime and context-switch counters. 8-thread laptop CPU under WSL2.</text>
+  </g>
+  <rect x=".5" y=".5" width="1279" height="469" rx="19.5" fill="none" stroke="#7aa2ff" stroke-opacity=".25"/>
+</svg>

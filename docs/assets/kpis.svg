@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 168" width="1280" height="168" role="img" aria-labelledby="t d">
+  <title id="t">Project at a glance</title>
+  <desc id="d">Key facts about the codebase, measured with its own test suite and validation binaries.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#060a15"/><stop offset=".6" stop-color="#0b1130"/><stop offset="1" stop-color="#140f32"/>
+    </linearGradient>
+    <linearGradient id="gCyan" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0ea5e9"/><stop offset="1" stop-color="#22d3ee"/></linearGradient>
+    <linearGradient id="gGreen" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#059669"/><stop offset="1" stop-color="#34d399"/></linearGradient>
+    <linearGradient id="gViolet" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#6d28d9"/><stop offset="1" stop-color="#a78bfa"/></linearGradient>
+    <linearGradient id="gPink" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#db2777"/><stop offset="1" stop-color="#fb7185"/></linearGradient>
+    <linearGradient id="gAmber" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#d97706"/><stop offset="1" stop-color="#fbbf24"/></linearGradient>
+    <linearGradient id="gSlate" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#475569"/><stop offset="1" stop-color="#94a3b8"/></linearGradient>
+    <linearGradient id="gBlue" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2563eb"/><stop offset="1" stop-color="#60a5fa"/></linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#7aa2ff" stroke-opacity=".05"/></pattern>
+    <clipPath id="card"><rect width="1280" height="168" rx="20"/></clipPath>
+    <style>.sans{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,sans-serif}.mono{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace}</style>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect width="1280" height="168" fill="url(#bg)"/>
+    <rect width="1280" height="168" fill="url(#grid)"/>
+    <g transform="translate(24.0,14)">
+      <rect width="192" height="140" rx="16" fill="#0c1328" fill-opacity=".92" stroke="#22d3ee" stroke-opacity=".38"/>
+      <rect x="20" y="0" width="152" height="3" rx="1.5" fill="url(#gCyan)"/>
+      <text x="96.0" y="68" text-anchor="middle" class="sans" font-size="42" font-weight="800" fill="#22d3ee">27.5K</text>
+      <text x="96.0" y="98" text-anchor="middle" class="sans" font-size="12" font-weight="700" letter-spacing=".7" fill="#cbd5e1">LINES OF C++20</text>
+      <text x="96.0" y="120" text-anchor="middle" class="sans" font-size="12.5" fill="#8b9ab8">143 files, 13 modules</text>
+    </g>
+    <g transform="translate(232.0,14)">
+      <rect width="192" height="140" rx="16" fill="#0c1328" fill-opacity=".92" stroke="#34d399" stroke-opacity=".38"/>
+      <rect x="20" y="0" width="152" height="3" rx="1.5" fill="url(#gGreen)"/>
+      <text x="96.0" y="68" text-anchor="middle" class="sans" font-size="42" font-weight="800" fill="#34d399">516</text>
+      <text x="96.0" y="98" text-anchor="middle" class="sans" font-size="12" font-weight="700" letter-spacing=".7" fill="#cbd5e1">AUTOMATED TESTS</text>
+      <text x="96.0" y="120" text-anchor="middle" class="sans" font-size="12.5" fill="#8b9ab8">0 failures, ASan + UBSan clean</text>
+    </g>
+    <g transform="translate(440.0,14)">
+      <rect width="192" height="140" rx="16" fill="#0c1328" fill-opacity=".92" stroke="#a78bfa" stroke-opacity=".38"/>
+      <rect x="20" y="0" width="152" height="3" rx="1.5" fill="url(#gViolet)"/>
+      <text x="96.0" y="68" text-anchor="middle" class="sans" font-size="42" font-weight="800" fill="#a78bfa">13 ns</text>
+      <text x="96.0" y="98" text-anchor="middle" class="sans" font-size="12" font-weight="700" letter-spacing=".7" fill="#cbd5e1">RING PUSH + POP (p50)</text>
+      <text x="96.0" y="120" text-anchor="middle" class="sans" font-size="12.5" fill="#8b9ab8">lock-free, p99 = 21 ns</text>
+    </g>
+    <g transform="translate(648.0,14)">
+      <rect width="192" height="140" rx="16" fill="#0c1328" fill-opacity=".92" stroke="#fb7185" stroke-opacity=".38"/>
+      <rect x="20" y="0" width="152" height="3" rx="1.5" fill="url(#gPink)"/>
+      <text x="96.0" y="68" text-anchor="middle" class="sans" font-size="42" font-weight="800" fill="#fb7185">0.43 µs</text>
+      <text x="96.0" y="98" text-anchor="middle" class="sans" font-size="12" font-weight="700" letter-spacing=".7" fill="#cbd5e1">STRATEGY EVAL (p50)</text>
+      <text x="96.0" y="120" text-anchor="middle" class="sans" font-size="12.5" fill="#8b9ab8">live feed, p99 &lt; 2 µs</text>
+    </g>
+    <g transform="translate(856.0,14)">
+      <rect width="192" height="140" rx="16" fill="#0c1328" fill-opacity=".92" stroke="#fbbf24" stroke-opacity=".38"/>
+      <rect x="20" y="0" width="152" height="3" rx="1.5" fill="url(#gAmber)"/>
+      <text x="96.0" y="68" text-anchor="middle" class="sans" font-size="42" font-weight="800" fill="#fbbf24">99.5%</text>
+      <text x="96.0" y="98" text-anchor="middle" class="sans" font-size="12" font-weight="700" letter-spacing=".7" fill="#cbd5e1">HOT THREAD, USER MODE</text>
+      <text x="96.0" y="120" text-anchor="middle" class="sans" font-size="12.5" fill="#8b9ab8">1 voluntary context switch</text>
+    </g>
+    <g transform="translate(1064.0,14)">
+      <rect width="192" height="140" rx="16" fill="#0c1328" fill-opacity=".92" stroke="#60a5fa" stroke-opacity=".38"/>
+      <rect x="20" y="0" width="152" height="3" rx="1.5" fill="url(#gBlue)"/>
+      <text x="96.0" y="68" text-anchor="middle" class="sans" font-size="42" font-weight="800" fill="#60a5fa">5</text>
+      <text x="96.0" y="98" text-anchor="middle" class="sans" font-size="12" font-weight="700" letter-spacing=".7" fill="#cbd5e1">SAFETY LAYERS</text>
+      <text x="96.0" y="120" text-anchor="middle" class="sans" font-size="12.5" fill="#8b9ab8">independent, fail-closed</text>
+    </g>
+  </g>
+  <rect x=".5" y=".5" width="1279" height="167" rx="19.5" fill="none" stroke="#7aa2ff" stroke-opacity=".25"/>
+</svg>

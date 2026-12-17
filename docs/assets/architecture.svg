@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 836" width="1280" height="836" role="img" aria-labelledby="t d">
+  <title id="t">System architecture</title>
+  <desc id="d">Binance market data enters an I/O thread, crosses a lock-free ring to the hot thread, signals cross a second ring to the order thread which talks to Binance. Support threads and a Python control plane sit alongside.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#060a15"/><stop offset=".6" stop-color="#0b1130"/><stop offset="1" stop-color="#140f32"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#7aa2ff" stroke-opacity=".05"/></pattern>
+    <clipPath id="card"><rect width="1280" height="836" rx="20"/></clipPath>
+    <marker id="arrCyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#22d3ee"/></marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#34d399"/></marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#fbbf24"/></marker>
+    <marker id="arrViolet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#a78bfa"/></marker>
+    <marker id="arrPink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#f472b6"/></marker>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#94a3b8"/></marker>
+    <marker id="arrRed" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#fb7185"/></marker>
+    <marker id="arrBin" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#f0b90b"/></marker>
+    <style>.sans{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,sans-serif}.mono{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace}</style>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect width="1280" height="836" fill="url(#bg)"/>
+    <rect width="1280" height="836" fill="url(#grid)"/>
+    <rect x="73" y="24" width="312" height="66" rx="14" fill="#1a1608" stroke="#f0b90b" stroke-opacity=".75" stroke-width="1.5"/>
+    <rect x="93" y="24" width="272" height="3" rx="1.5" fill="#f0b90b"/>
+    <text x="229" y="53" class="sans" font-size="18" font-weight="800" fill="#fde68a" text-anchor="middle">BINANCE  ·  market data</text>
+    <text x="229" y="75" class="sans" font-size="14" font-weight="400" fill="#d6c27a" text-anchor="middle">3 depth streams @100 ms + REST snapshots</text>
+    <rect x="895" y="24" width="312" height="66" rx="14" fill="#1a1608" stroke="#f0b90b" stroke-opacity=".75" stroke-width="1.5"/>
+    <rect x="915" y="24" width="272" height="3" rx="1.5" fill="#f0b90b"/>
+    <text x="1051" y="53" class="sans" font-size="18" font-weight="800" fill="#fde68a" text-anchor="middle">BINANCE  ·  orders</text>
+    <text x="1051" y="75" class="sans" font-size="14" font-weight="400" fill="#d6c27a" text-anchor="middle">signed REST + WebSocket API, user stream</text>
+    <rect x="70" y="134" width="1140" height="432" rx="22" fill="#0a1128" fill-opacity=".85" stroke="#22d3ee" stroke-opacity=".35" stroke-width="1.6"/>
+    <text x="640" y="168" class="sans" font-size="20" font-weight="800" fill="#e2e8f0" text-anchor="middle" letter-spacing="3">ENGINE PROCESS</text>
+    <text x="640" y="190" class="sans" font-size="14" font-weight="400" fill="#8b9ab8" text-anchor="middle">C++20  ·  -fno-exceptions  ·  one process, ten threads</text>
+    <rect x="94" y="212" width="270" height="222" rx="16" fill="#0d1634" stroke="#22d3ee" stroke-opacity=".6" stroke-width="1.6"/>
+    <rect x="116" y="212" width="226" height="4" rx="2" fill="#22d3ee"/>
+    <text x="116" y="252" class="sans" font-size="20" font-weight="800" fill="#f8fafc" text-anchor="start">I/O THREAD</text>
+    <rect x="260" y="231" width="86" height="28" rx="14" fill="#22d3ee" fill-opacity=".14" stroke="#22d3ee" stroke-opacity=".6"/>
+    <text x="303.0" y="250" class="mono" font-size="13.5" font-weight="700" fill="#22d3ee" text-anchor="middle">core 2</text>
+    <circle cx="120" cy="287" r="3.6" fill="#22d3ee"/>
+    <text x="134" y="292" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">TLS + WebSocket (RFC 6455)</text>
+    <circle cx="120" cy="316" r="3.6" fill="#22d3ee"/>
+    <text x="134" y="321" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">simdjson parse to int64 ticks</text>
+    <circle cx="120" cy="345" r="3.6" fill="#22d3ee"/>
+    <text x="134" y="350" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">tee raw frames to recorder</text>
+    <circle cx="120" cy="374" r="3.6" fill="#22d3ee"/>
+    <text x="134" y="379" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">sequence + gap checks</text>
+    <circle cx="120" cy="403" r="3.6" fill="#22d3ee"/>
+    <text x="134" y="408" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">snapshot seed / resync</text>
+    <rect x="490" y="212" width="300" height="222" rx="16" fill="#0d1634" stroke="#34d399" stroke-opacity=".6" stroke-width="1.6"/>
+    <rect x="512" y="212" width="256" height="4" rx="2" fill="#34d399"/>
+    <text x="512" y="252" class="sans" font-size="20" font-weight="800" fill="#f8fafc" text-anchor="start">HOT THREAD</text>
+    <rect x="686" y="231" width="86" height="28" rx="14" fill="#34d399" fill-opacity=".14" stroke="#34d399" stroke-opacity=".6"/>
+    <text x="729.0" y="250" class="mono" font-size="13.5" font-weight="700" fill="#34d399" text-anchor="middle">core 4</text>
+    <circle cx="516" cy="287" r="3.6" fill="#34d399"/>
+    <text x="530" y="292" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">pop a depth update from the ring</text>
+    <circle cx="516" cy="316" r="3.6" fill="#34d399"/>
+    <text x="530" y="321" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">apply delta to 3 flat-array books</text>
+    <circle cx="516" cy="345" r="3.6" fill="#34d399"/>
+    <text x="530" y="350" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">cross-rate snapshot, top of book</text>
+    <circle cx="516" cy="374" r="3.6" fill="#34d399"/>
+    <text x="530" y="379" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">evaluate(): pure fixed-point math</text>
+    <circle cx="516" cy="403" r="3.6" fill="#34d399"/>
+    <text x="530" y="408" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">risk gates, then push a signal</text>
+    <rect x="916" y="212" width="270" height="222" rx="16" fill="#0d1634" stroke="#fbbf24" stroke-opacity=".6" stroke-width="1.6"/>
+    <rect x="938" y="212" width="226" height="4" rx="2" fill="#fbbf24"/>
+    <text x="938" y="252" class="sans" font-size="20" font-weight="800" fill="#f8fafc" text-anchor="start">ORDER I/O</text>
+    <rect x="1082" y="231" width="86" height="28" rx="14" fill="#fbbf24" fill-opacity=".14" stroke="#fbbf24" stroke-opacity=".6"/>
+    <text x="1125.0" y="250" class="mono" font-size="13.5" font-weight="700" fill="#fbbf24" text-anchor="middle">core 6</text>
+    <circle cx="942" cy="287" r="3.6" fill="#fbbf24"/>
+    <text x="956" y="292" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">3-leg state machine + unwind</text>
+    <circle cx="942" cy="316" r="3.6" fill="#fbbf24"/>
+    <text x="956" y="321" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">HMAC-SHA256 signed orders</text>
+    <circle cx="942" cy="345" r="3.6" fill="#fbbf24"/>
+    <text x="956" y="350" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">rate limiter + kill switch</text>
+    <circle cx="942" cy="374" r="3.6" fill="#fbbf24"/>
+    <text x="956" y="379" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">WebSocket API, REST fallback</text>
+    <circle cx="942" cy="403" r="3.6" fill="#fbbf24"/>
+    <text x="956" y="408" class="sans" font-size="15.5" font-weight="400" fill="#cbd5e1" text-anchor="start">legs sized from real fills</text>
+    <line x1="364" y1="323.0" x2="384" y2="323.0" stroke="#22d3ee" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="7 8" marker-end="url(#arrCyan)"><animate attributeName="stroke-dashoffset" from="30" to="0" dur="0.9s" repeatCount="indefinite"/></line>
+    <rect x="386.0" y="310.0" width="14" height="26" rx="3.5" fill="#22d3ee" fill-opacity=".25" stroke="#22d3ee" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.00s" repeatCount="indefinite"/></rect>
+    <rect x="403.0" y="310.0" width="14" height="26" rx="3.5" fill="#22d3ee" fill-opacity=".25" stroke="#22d3ee" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.22s" repeatCount="indefinite"/></rect>
+    <rect x="420.0" y="310.0" width="14" height="26" rx="3.5" fill="#22d3ee" fill-opacity=".25" stroke="#22d3ee" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.44s" repeatCount="indefinite"/></rect>
+    <rect x="437.0" y="310.0" width="14" height="26" rx="3.5" fill="#22d3ee" fill-opacity=".25" stroke="#22d3ee" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.66s" repeatCount="indefinite"/></rect>
+    <rect x="454.0" y="310.0" width="14" height="26" rx="3.5" fill="#22d3ee" fill-opacity=".25" stroke="#22d3ee" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.88s" repeatCount="indefinite"/></rect>
+    <text x="427" y="301.0" class="sans" font-size="13.5" font-weight="700" fill="#22d3ee" text-anchor="middle">SPSC ring</text>
+    <text x="427" y="354.0" class="sans" font-size="12.5" font-weight="400" fill="#8b9ab8" text-anchor="middle">4096 slots</text>
+    <text x="427" y="279.0" class="sans" font-size="12.5" font-weight="400" fill="#8b9ab8" text-anchor="middle">depth updates</text>
+    <line x1="470" y1="323.0" x2="488" y2="323.0" stroke="#22d3ee" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="7 8" marker-end="url(#arrCyan)"><animate attributeName="stroke-dashoffset" from="30" to="0" dur="0.9s" repeatCount="indefinite"/></line>
+    <line x1="790" y1="289.0" x2="810" y2="289.0" stroke="#34d399" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="7 8" marker-end="url(#arrGreen)"><animate attributeName="stroke-dashoffset" from="30" to="0" dur="0.9s" repeatCount="indefinite"/></line>
+    <rect x="812.0" y="276.0" width="14" height="26" rx="3.5" fill="#34d399" fill-opacity=".25" stroke="#34d399" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.00s" repeatCount="indefinite"/></rect>
+    <rect x="829.0" y="276.0" width="14" height="26" rx="3.5" fill="#34d399" fill-opacity=".25" stroke="#34d399" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.22s" repeatCount="indefinite"/></rect>
+    <rect x="846.0" y="276.0" width="14" height="26" rx="3.5" fill="#34d399" fill-opacity=".25" stroke="#34d399" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.44s" repeatCount="indefinite"/></rect>
+    <rect x="863.0" y="276.0" width="14" height="26" rx="3.5" fill="#34d399" fill-opacity=".25" stroke="#34d399" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.66s" repeatCount="indefinite"/></rect>
+    <rect x="880.0" y="276.0" width="14" height="26" rx="3.5" fill="#34d399" fill-opacity=".25" stroke="#34d399" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.88s" repeatCount="indefinite"/></rect>
+    <text x="853" y="267.0" class="sans" font-size="13.5" font-weight="700" fill="#34d399" text-anchor="middle">signals</text>
+    <line x1="896" y1="289.0" x2="914" y2="289.0" stroke="#34d399" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="7 8" marker-end="url(#arrGreen)"><animate attributeName="stroke-dashoffset" from="30" to="0" dur="0.9s" repeatCount="indefinite"/></line>
+    <line x1="914" y1="365.0" x2="896" y2="365.0" stroke="#fbbf24" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="7 8" marker-end="url(#arrAmber)"><animate attributeName="stroke-dashoffset" from="30" to="0" dur="0.9s" repeatCount="indefinite"/></line>
+    <rect x="812.0" y="352.0" width="14" height="26" rx="3.5" fill="#fbbf24" fill-opacity=".25" stroke="#fbbf24" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.88s" repeatCount="indefinite"/></rect>
+    <rect x="829.0" y="352.0" width="14" height="26" rx="3.5" fill="#fbbf24" fill-opacity=".25" stroke="#fbbf24" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.66s" repeatCount="indefinite"/></rect>
+    <rect x="846.0" y="352.0" width="14" height="26" rx="3.5" fill="#fbbf24" fill-opacity=".25" stroke="#fbbf24" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.44s" repeatCount="indefinite"/></rect>
+    <rect x="863.0" y="352.0" width="14" height="26" rx="3.5" fill="#fbbf24" fill-opacity=".25" stroke="#fbbf24" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.22s" repeatCount="indefinite"/></rect>
+    <rect x="880.0" y="352.0" width="14" height="26" rx="3.5" fill="#fbbf24" fill-opacity=".25" stroke="#fbbf24" stroke-opacity=".8"><animate attributeName="fill-opacity" values=".18;.95;.18" dur="1.8s" begin="0.00s" repeatCount="indefinite"/></rect>
+    
+    <text x="853" y="396.0" class="sans" font-size="12.5" font-weight="400" fill="#8b9ab8" text-anchor="middle">attempt results</text>
+    <line x1="810" y1="365.0" x2="792" y2="365.0" stroke="#fbbf24" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="7 8" marker-end="url(#arrAmber)"><animate attributeName="stroke-dashoffset" from="30" to="0" dur="0.9s" repeatCount="indefinite"/></line>
+    <text x="853" y="327.0" class="sans" font-size="12.5" font-weight="400" fill="#8b9ab8" text-anchor="middle">16 slots each</text>
+    <line x1="229" y1="90" x2="229" y2="210" stroke="#f0b90b" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="7 8" marker-end="url(#arrBin)"><animate attributeName="stroke-dashoffset" from="30" to="0" dur="1.1s" repeatCount="indefinite"/></line>
+    <line x1="1051" y1="210" x2="1051" y2="90" stroke="#f0b90b" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="7 8" marker-end="url(#arrBin)"><animate attributeName="stroke-dashoffset" from="30" to="0" dur="1.1s" repeatCount="indefinite"/></line>
+    <text x="94" y="462" class="sans" font-size="13" font-weight="700" fill="#8b9ab8" text-anchor="start" letter-spacing="1.4">SUPPORT THREADS  ·  NEVER ON THE TRADING PATH</text>
+    <rect x="94" y="474" width="208" height="62" rx="13" fill="#0f1836" stroke="#94a3b8" stroke-opacity=".45"/>
+    <text x="198.0" y="501" class="sans" font-size="16" font-weight="700" fill="#e2e8f0" text-anchor="middle">Recorder</text>
+    <text x="198.0" y="522" class="sans" font-size="13" font-weight="400" fill="#8b9ab8" text-anchor="middle">raw frames to .bin</text>
+    <rect x="315" y="474" width="208" height="62" rx="13" fill="#0f1836" stroke="#94a3b8" stroke-opacity=".45"/>
+    <text x="419.0" y="501" class="sans" font-size="16" font-weight="700" fill="#e2e8f0" text-anchor="middle">Async logger</text>
+    <text x="419.0" y="522" class="sans" font-size="13" font-weight="400" fill="#8b9ab8" text-anchor="middle">one ring per producer</text>
+    <rect x="536" y="474" width="208" height="62" rx="13" fill="#0f1836" stroke="#94a3b8" stroke-opacity=".45"/>
+    <text x="640.0" y="501" class="sans" font-size="16" font-weight="700" fill="#e2e8f0" text-anchor="middle">Telemetry</text>
+    <text x="640.0" y="522" class="sans" font-size="13" font-weight="400" fill="#8b9ab8" text-anchor="middle">JSON snapshot every 1 s</text>
+    <rect x="757" y="474" width="208" height="62" rx="13" fill="#0f1836" stroke="#94a3b8" stroke-opacity=".45"/>
+    <text x="861.0" y="501" class="sans" font-size="16" font-weight="700" fill="#e2e8f0" text-anchor="middle">Rules guard</text>
+    <text x="861.0" y="522" class="sans" font-size="13" font-weight="400" fill="#8b9ab8" text-anchor="middle">watches exchangeInfo</text>
+    <rect x="978" y="474" width="208" height="62" rx="13" fill="#0f1836" stroke="#94a3b8" stroke-opacity=".45"/>
+    <text x="1082.0" y="501" class="sans" font-size="16" font-weight="700" fill="#e2e8f0" text-anchor="middle">User-data stream</text>
+    <text x="1082.0" y="522" class="sans" font-size="13" font-weight="400" fill="#8b9ab8" text-anchor="middle">fills + listen-key</text>
+    <rect x="70" y="588" width="1140" height="58" rx="14" fill="#0f1836" stroke="#a78bfa" stroke-opacity=".5" stroke-dasharray="6 6"/>
+    <text x="94" y="613" class="sans" font-size="13" font-weight="800" fill="#a78bfa" text-anchor="start" letter-spacing="1.6">FILES IN /tmp</text>
+    <text x="94" y="634" class="mono" font-size="14" font-weight="400" fill="#cbd5e1" text-anchor="start">engine writes: heartbeat · telemetry JSON · aborted alert · rules event</text>
+    <text x="690" y="634" class="mono" font-size="14" font-weight="400" fill="#cbd5e1" text-anchor="start">Python writes: engine config + credentials, once</text>
+    <line x1="367" y1="566" x2="367" y2="586" stroke="#a78bfa" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="7 8" marker-end="url(#arrViolet)"><animate attributeName="stroke-dashoffset" from="30" to="0" dur="1.2s" repeatCount="indefinite"/></line>
+    <line x1="367" y1="648" x2="367" y2="668" stroke="#a78bfa" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="7 8" marker-end="url(#arrViolet)"><animate attributeName="stroke-dashoffset" from="30" to="0" dur="1.2s" repeatCount="indefinite"/></line>
+    <line x1="913" y1="668" x2="913" y2="648" stroke="#a78bfa" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="7 8" marker-end="url(#arrViolet)"><animate attributeName="stroke-dashoffset" from="30" to="0" dur="1.2s" repeatCount="indefinite"/></line>
+    <line x1="913" y1="586" x2="913" y2="566" stroke="#a78bfa" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="7 8" marker-end="url(#arrViolet)"><animate attributeName="stroke-dashoffset" from="30" to="0" dur="1.2s" repeatCount="indefinite"/></line>
+    <rect x="70" y="670" width="1140" height="146" rx="22" fill="#0a1128" fill-opacity=".85" stroke="#a78bfa" stroke-opacity=".35" stroke-width="1.6"/>
+    <text x="94" y="700" class="sans" font-size="15" font-weight="800" fill="#e2e8f0" text-anchor="start" letter-spacing="2.4">PYTHON CONTROL PLANE</text>
+    <text x="356" y="700" class="sans" font-size="14" font-weight="400" fill="#8b9ab8" text-anchor="start">separate processes, never on the hot path</text>
+    <rect x="94" y="716" width="200" height="78" rx="13" fill="#0d1634" stroke="#fbbf24" stroke-opacity=".6" stroke-width="1.4"/>
+    <rect x="112" y="716" width="164" height="3.5" rx="1.75" fill="#fbbf24"/>
+    <text x="194.0" y="750" class="sans" font-size="17" font-weight="800" fill="#f8fafc" text-anchor="middle">Config + vault</text>
+    <text x="194.0" y="774" class="sans" font-size="13" font-weight="400" fill="#9fb0cf" text-anchor="middle">AES-256-GCM credentials</text>
+    <rect x="317" y="716" width="200" height="78" rx="13" fill="#0d1634" stroke="#22d3ee" stroke-opacity=".6" stroke-width="1.4"/>
+    <rect x="335" y="716" width="164" height="3.5" rx="1.75" fill="#22d3ee"/>
+    <text x="417.0" y="750" class="sans" font-size="17" font-weight="800" fill="#f8fafc" text-anchor="middle">Dashboard</text>
+    <text x="417.0" y="774" class="sans" font-size="13" font-weight="400" fill="#9fb0cf" text-anchor="middle">Streamlit + Plotly, 4 pages</text>
+    <rect x="540" y="716" width="200" height="78" rx="13" fill="#0d1634" stroke="#34d399" stroke-opacity=".6" stroke-width="1.4"/>
+    <rect x="558" y="716" width="164" height="3.5" rx="1.75" fill="#34d399"/>
+    <text x="640.0" y="750" class="sans" font-size="17" font-weight="800" fill="#f8fafc" text-anchor="middle">Alerts</text>
+    <text x="640.0" y="774" class="sans" font-size="13" font-weight="400" fill="#9fb0cf" text-anchor="middle">Telegram, e-mail, console</text>
+    <rect x="763" y="716" width="200" height="78" rx="13" fill="#0d1634" stroke="#a78bfa" stroke-opacity=".6" stroke-width="1.4"/>
+    <rect x="781" y="716" width="164" height="3.5" rx="1.75" fill="#a78bfa"/>
+    <text x="863.0" y="750" class="sans" font-size="17" font-weight="800" fill="#f8fafc" text-anchor="middle">Analysis</text>
+    <text x="863.0" y="774" class="sans" font-size="13" font-weight="400" fill="#9fb0cf" text-anchor="middle">live vs simulated results</text>
+    <rect x="986" y="716" width="200" height="78" rx="13" fill="#0d1634" stroke="#fb7185" stroke-opacity=".6" stroke-width="1.4"/>
+    <rect x="1004" y="716" width="164" height="3.5" rx="1.75" fill="#fb7185"/>
+    <text x="1086.0" y="750" class="sans" font-size="17" font-weight="800" fill="#f8fafc" text-anchor="middle">Watchdog</text>
+    <text x="1086.0" y="774" class="sans" font-size="13" font-weight="400" fill="#9fb0cf" text-anchor="middle">supervisor + cancel-all</text>
+    <path d="M1186 755 H1240 V57 H1212" fill="none" stroke="#fb7185" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 8" marker-end="url(#arrRed)"><animate attributeName="stroke-dashoffset" from="30" to="0" dur="1.6s" repeatCount="indefinite"/></path>
+    <text transform="translate(1266,410) rotate(-90)" text-anchor="middle" class="sans" font-size="14" font-weight="700" fill="#fb7185">independent cancel-all via its own REST client</text>
+  </g>
+  <rect x=".5" y=".5" width="1279" height="835" rx="19.5" fill="none" stroke="#7aa2ff" stroke-opacity=".25"/>
+</svg>
