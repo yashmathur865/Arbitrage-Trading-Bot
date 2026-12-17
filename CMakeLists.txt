@@ -122,9 +122,15 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/network/src/TlsConnection.cpp
     engine/network/src/WebSocketClient.cpp
     engine/network/src/HttpRestClient.cpp
+    engine/exchange/src/PrecisionTable.cpp
+    engine/exchange/src/ExchangeRules.cpp
+    engine/exchange/src/ExchangeRulesGuard.cpp
+    engine/exchange/src/BinanceRulesVenue.cpp
     engine/exchange/src/BinanceDepthParser.cpp
     engine/exchange/src/BinanceBookSynchronizer.cpp
     engine/core/src/IoThread.cpp
+    engine/core/src/DepthIngest.cpp
+    engine/core/src/GuardedShutdown.cpp
     engine/core/src/HotThread.cpp
     engine/core/src/Engine.cpp
     engine/book/src/OrderBook.cpp
@@ -146,7 +152,6 @@ set(ARBITRAGE_ENGINE_SOURCES
     engine/broker/src/OrderIoThread.cpp
     engine/broker/src/LiveBroker.cpp
     engine/broker/src/StartupSafety.cpp
-    engine/exchange/src/ExchangeInfoLoader.cpp
     engine/config/src/EngineJsonConfig.cpp
     engine/telemetry/src/TelemetryWriter.cpp
     engine/broker/src/ListenKeyManager.cpp
@@ -183,6 +188,10 @@ set(ARBITRAGE_TEST_SOURCES
     engine/validation/src/BrokerUnitTests.cpp
     engine/validation/src/Phase6UnitTests.cpp
     engine/validation/src/Phase7UnitTests.cpp
+    engine/validation/src/PrecisionTests.cpp
+    engine/validation/src/ExchangeRulesTests.cpp
+    engine/validation/src/ExchangeRulesGuardTests.cpp
+    engine/validation/src/DepthIntegrityTests.cpp
 )
 
 # ---------------------------------------------------------------------------
@@ -202,6 +211,10 @@ target_link_libraries(engine_tests PRIVATE
 target_compile_options(engine_tests PRIVATE
     $<$<CONFIG:Release>:-O3 -march=native -DNDEBUG>
     $<$<CONFIG:Debug>:-g -O0>
+)
+# Real exchangeInfo captures used by the exchange-rules tests.
+target_compile_definitions(engine_tests PRIVATE
+    ARBITRAGE_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/engine/validation/fixtures"
 )
 gtest_discover_tests(engine_tests)
 
@@ -238,6 +251,9 @@ target_link_libraries(engine_tests_sanitized PRIVATE
     OpenSSL::Crypto
     simdjson
     Threads::Threads
+)
+target_compile_definitions(engine_tests_sanitized PRIVATE
+    ARBITRAGE_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/engine/validation/fixtures"
 )
 gtest_discover_tests(engine_tests_sanitized TEST_SUFFIX _sanitized)
 
@@ -450,5 +466,32 @@ target_compile_options(simulation_validation PRIVATE
 )
 if(isIpoSupported)
     set_property(TARGET simulation_validation
+                 PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+endif()
+
+# ---------------------------------------------------------------------------
+# Target: rules_guard_validation  (standalone Phase 9 exchange-rules guard check)
+#
+# Fetches the real public exchangeInfo, proves the guard stays quiet on the
+# real rules, then proves a changed rule trips it and shuts down safely
+# (exit code 75).  No credentials needed; requires network access.
+# ---------------------------------------------------------------------------
+add_executable(rules_guard_validation
+    engine/validation/src/RulesGuardValidation.cpp
+    ${ARBITRAGE_ENGINE_SOURCES}
+)
+target_link_libraries(rules_guard_validation PRIVATE
+    arbitrage_engine_options
+    OpenSSL::SSL
+    OpenSSL::Crypto
+    simdjson
+    Threads::Threads
+)
+target_compile_options(rules_guard_validation PRIVATE
+    $<$<CONFIG:Release>:-O3 -march=native -DNDEBUG>
+    $<$<CONFIG:Debug>:-g -O0>
+)
+if(isIpoSupported)
+    set_property(TARGET rules_guard_validation
                  PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 endif()
